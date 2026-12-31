@@ -1,6 +1,6 @@
 # RepoScrape
 
-**v0.3.0** · MIT · Python 3.12+ (tested on 3.12) · No required third-party runtime dependencies
+**v0.4.0** · MIT · Python 3.12+ (tested on 3.12) · No required third-party runtime dependencies
 
 RepoScrape is a local-first desktop tool, CLI, and Python library for turning a repository into portable context for LLMs, code reviews, and audits. It exports a directory tree and source files while applying safety exclusions and repository ignore rules.
 
@@ -51,9 +51,84 @@ uv run reposcrape --help
 
 Repeat `--include-file` and/or `--include-dir` to form a union. Selectors are literal, case-sensitive repository paths, not globs or host filesystem paths. Both `src/example.py` and the browser ID `/src/example.py` refer to the same in-repository file; Windows-style relative separators are accepted too (for example `src\example.py`). Directory selectors include descendants by path component, not string prefix. Use `--include-dir .` to select the root explicitly. Drive/UNC paths and parent traversal are rejected. Without selectors, the full-export behavior is unchanged.
 
-Selection is an allowlist, not permission to bypass safety rules. Requested paths that disappear or become excluded are reported in progress and the optional manifest. If no selected files remain eligible, the export fails without replacing previous output.
+Selection is an allowlist, not permission to bypass safety rules. Requested paths that disappear or become excluded are reported in progress and the optional manifest. If no selected files remain eligible, a full export fails without replacing previous output. An incremental export can still report removals or an unchanged scope.
 
 CLI progress and skip reasons go to stderr; generated context paths go to stdout. An invalid or failed export returns exit code 1 (argument errors return 2, Ctrl+C returns 130).
+
+### Incremental context exports (Phase 4)
+
+Create a baseline when you first send context to an LLM, then export only added
+or modified file blocks for subsequent requests. This works on any local folder
+(including uncommitted files), not just Git repositories.
+
+```powershell
+# First complete export: keep the baseline locally.
+uv run --locked reposcrape --repo . --out ../initial.json --format json --manifest --snapshot .reposcrape/initial.reposcrape-snapshot.json
+
+# Later: export a delta and explicitly save the next baseline.
+uv run --locked reposcrape --repo . --out ../delta.json --format json --manifest --since .reposcrape/initial.reposcrape-snapshot.json --snapshot .reposcrape/next.reposcrape-snapshot.json
+
+# Inspect a delta without creating or advancing a baseline.
+uv run --locked reposcrape --repo . --out ../review.txt --since .reposcrape/next.reposcrape-snapshot.json --max-tokens 8000
+```
+
+The equivalent Python API accepts the same execution options:
+```python
+from reposcrape.scraper import scrape_repo
+
+scrape_repo(".", "../initial.txt", snapshot=".reposcrape/initial.reposcrape-snapshot.json")
+scrape_repo(
+    ".",
+    "../delta.txt",
+    since=".reposcrape/initial.reposcrape-snapshot.json",
+    snapshot=".reposcrape/next.reposcrape-snapshot.json",
+    max_total_tokens=32000,
+)
+```
+
+Use **Incremental Options...** in the desktop app to browse for a baseline,
+choose a new snapshot filename, or clear either option. With a baseline
+selected, the export buttons become delta actions. Save a profile before
+changing output paths if you need to reproduce a selected scope. Use the same
+repository location and exact selectors for every export in a chain; directory
+selectors pick up new descendants, whereas exact file selections do not expand
+automatically. A changed scope or moved repository requires a fresh full
+baseline. Snapshot paths are execution options, not portable profile settings.
+
+- Snapshots contain normalized-content SHA-256 hashes, statuses, repository
+  identity hash, selection and output history; never the source contents or raw
+  absolute repository path. Keep them local: paths and fingerprints are still
+  repository metadata. Use trusted snapshots; the integrity ID is not a signature.
+- Each delta identifies the baseline and proposed successor, counts added,
+  modified and unchanged paths, and lists paths that disappeared from discovery
+  or became unavailable (for example due to an ignore rule, size or secret
+  check). The tree and file blocks describe only the changed export.
+- Apply **all** delta parts to the matching prior context: replace changed
+  files by path, assemble numbered chunks, add new files, discard removed or
+  unavailable paths, and preserve unchanged files. A removed path means it
+  was not discovered, not necessarily physically deleted. No-change deltas
+  are valid and contain no source blocks. An unavailable file can be added
+  again when eligible.
+- Hashes describe the exported representation (normalized UTF-8 text, or a
+  binary/unreadable placeholder), not original binary bytes. Discovery and
+  safety screening still read every eligible selected file; this is a token
+  reduction, not a Git diff or a filesystem change watcher.
+- The first part includes delta metadata even without a manifest. Both
+  estimated and model-aware token budgets include it. If metadata alone
+  exceeds a budget, the export fails rather than silently truncating it.
+- Snapshot filenames must end in `.reposcrape-snapshot.json` and use a new
+  destination each time. They and the recorded prior output families are
+  excluded from subsequent context. Metadata is limited to 16 MiB per snapshot.
+  Snapshots are published last using a no-clobber hard link (requires a filesystem
+  that supports hard links, such as NTFS). If a final publication fails, some
+  context parts may already have been written; do not use them as an acknowledged
+  baseline. Cancellation or planning failures do not publish a new snapshot.
+
+**Important:** RepoScrape does not send context to an LLM or know whether an
+LLM received an export. Use a successor as the next baseline only after the
+complete export has been successfully delivered and applied to the same context.
+If you start a new LLM conversation without prior context, export a new full
+baseline instead.
 
 ### Python API
 
@@ -208,4 +283,4 @@ See [architecture and testing](docs/ARCHITECTURE.md), [changelog](CHANGELOG.md),
 
 ## Roadmap
 
-Phase 2 (v0.2.0) delivered interactive selection and focused exports. Phase 3 (v0.3.0) delivers saved context profiles, cumulative budgets and optional model-specific tokenization. Incremental exports, change detection and relevance recommendations remain future work. All export modes remain local; RepoScrape does not transmit content to an LLM or API.
+Phase 2 (v0.2.0) delivered interactive selection and focused exports. Phase 3 (v0.4.0) delivers saved context profiles, cumulative budgets and optional model-specific tokenization. Incremental exports, change detection and relevance recommendations remain future work. All export modes remain local; RepoScrape does not transmit content to an LLM or API.

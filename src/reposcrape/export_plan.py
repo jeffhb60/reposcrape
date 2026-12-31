@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -121,12 +122,17 @@ def spool_entries(
     oversized: str = "error",
     cancel: Event | None = None,
     counter: TokenCounter | None = None,
+    unchanged: Callable[[str, str], bool] | None = None,
 ) -> tuple[list[SpoolEntry], str]:
     """Screen the entire bounded file before optionally splitting its normalized text."""
     check_cancel(cancel)
     content, status = read_entry(root, path, max_file_bytes)
     if content is None:
         return [], status
+    if unchanged is not None and unchanged(
+        hashlib.sha256(content.encode("utf-8")).hexdigest(), status
+    ):
+        return [], "unchanged"
     relative = "/" + path.relative_to(root).as_posix()
 
     def save(block: bytes, chunk: int | None = None, chunks: int | None = None) -> SpoolEntry:
@@ -218,18 +224,21 @@ def budget_groups(
     structure: str,
     max_tokens: int,
     output_format: str = "text",
+    delta: dict | None = None,
 ) -> list[list[SpoolEntry]]:
     """Partition by formatted UTF-8 bytes, including headers; never split a prepared block."""
     limit = max_tokens * BYTES_PER_ESTIMATED_TOKEN
     # 50 is the supported maximum; reserve its header width for all continuations.
     if output_format == "json":
-        first_size = len(json_header(structure, 1, 50).encode("utf-8")) + 3
+        first_size = len(json_header(structure, 1, 50, delta).encode("utf-8")) + 3
         other_size = len(json_header(structure, 50, 50).encode("utf-8")) + 3
     else:
-        first_size = len(_part1_header(structure).encode("utf-8"))
+        first_size = len(_part1_header(structure, delta).encode("utf-8"))
         other_size = len(_continued_header(50, 50).encode("utf-8"))
     if first_size > limit:
-        raise ValueError("Repository structure exceeds the estimated token budget")
+        raise ValueError(
+            "Repository structure exceeds the estimated token budget (including delta metadata)"
+        )
     groups: list[list[SpoolEntry]] = [[]]
     used = first_size
     for entry in entries:
@@ -253,8 +262,11 @@ def write_text_part(
     number: int,
     total: int,
     cancel: Event | None,
+    delta: dict | None = None,
 ) -> None:
-    stream.write(_part1_header(structure) if number == 1 else _continued_header(number, total))
+    stream.write(
+        _part1_header(structure, delta) if number == 1 else _continued_header(number, total)
+    )
     for entry in group:
         check_cancel(cancel)
         with entry.spool.open(encoding="utf-8", newline="") as source:
@@ -263,10 +275,12 @@ def write_text_part(
                 stream.write(chunk)
 
 
-def json_header(structure: str, number: int, total: int) -> str:
+def json_header(structure: str, number: int, total: int, delta: dict | None = None) -> str:
     metadata = {"schema": "reposcrape-context-v1", "part": number, "parts": total}
     if number == 1:
         metadata["structure"] = structure
+        if delta is not None:
+            metadata["delta"] = delta
     return json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))[:-1] + ',"files":['
 
 
@@ -277,9 +291,10 @@ def write_json_part(
     number: int,
     total: int,
     cancel: Event | None,
+    delta: dict | None = None,
 ) -> None:
     """Each part is valid, independently parseable JSON."""
-    stream.write(json_header(structure, number, total))
+    stream.write(json_header(structure, number, total, delta))
     for i, entry in enumerate(group):
         check_cancel(cancel)
         if i:
@@ -292,14 +307,21 @@ def write_json_part(
 
 
 def part_size(
-    group: Sequence[SpoolEntry], structure: str, number: int, total: int, output_format: str
+    group: Sequence[SpoolEntry],
+    structure: str,
+    number: int,
+    total: int,
+    output_format: str,
+    delta: dict | None = None,
 ) -> int:
     """Exact serialized UTF-8 byte length using metadata, without reading the spool."""
     if output_format == "json":
-        overhead = len(json_header(structure, number, total).encode("utf-8")) + 3
+        overhead = len(json_header(structure, number, total, delta).encode("utf-8")) + 3
         overhead += max(0, len(group) - 1)
     else:
-        header = _part1_header(structure) if number == 1 else _continued_header(number, total)
+        header = (
+            _part1_header(structure, delta) if number == 1 else _continued_header(number, total)
+        )
         overhead = len(header.encode("utf-8"))
     return overhead + sum(entry.block_bytes for entry in group)
 
@@ -312,17 +334,18 @@ def part_count(
     output_format: str,
     counter: TokenCounter,
     cancel: Event | None,
+    delta: dict | None = None,
 ) -> tuple[int, int]:
     """Count the complete serialized payload, including boundaries, not summed BPE counts."""
     check_cancel(cancel)
-    size = part_size(group, structure, number, total, output_format)
+    size = part_size(group, structure, number, total, output_format, delta)
     if not counter.exact:
         return size, estimate_tokens(size)
     if size > MAX_MODEL_PART_BYTES:
         raise ValueError("Model token counting exceeds the 32 MiB serialized-part limit")
     stream = StringIO()
     writer = write_json_part if output_format == "json" else write_text_part
-    writer(stream, structure, group, number, total, cancel)
+    writer(stream, structure, group, number, total, cancel, delta)
     result = counter.count(stream.getvalue())
     check_cancel(cancel)
     return size, result
@@ -345,6 +368,7 @@ def model_budget_groups(
     output_format: str,
     counter: TokenCounter,
     cancel: Event | None,
+    delta: dict | None = None,
 ) -> list[list[SpoolEntry]]:
     """Greedily pack verified contiguous groups, using actual serialized token counts.
 
@@ -359,15 +383,22 @@ def model_budget_groups(
         start = 0
 
         def fits(group: Sequence[SpoolEntry], number: int, total: int = total_hint) -> bool:
-            if part_size(group, structure, number, total, output_format) > MAX_MODEL_PART_BYTES:
+            if (
+                part_size(group, structure, number, total, output_format, delta)
+                > MAX_MODEL_PART_BYTES
+            ):
                 return False
             return (
-                part_count(group, structure, number, total, output_format, counter, cancel)[1]
+                part_count(group, structure, number, total, output_format, counter, cancel, delta)[
+                    1
+                ]
                 <= max_tokens
             )
 
         if not fits([], 1):
-            raise ValueError("Repository structure exceeds the model token budget")
+            raise ValueError(
+                "Repository structure exceeds the model token budget (including delta metadata)"
+            )
         while start < len(entries) or not groups:
             check_cancel(cancel)
             number = len(groups) + 1
@@ -395,6 +426,7 @@ def write_manifest(
     *,
     tokenization: dict | None = None,
     part_counts: list[dict] | None = None,
+    delta: dict | None = None,
 ) -> None:
     """Write metadata only; no source contents or absolute paths."""
     json.dump(
@@ -402,6 +434,7 @@ def write_manifest(
             "schema": "reposcrape-manifest-v1",
             "outputs": [target.name for target in targets],
             "entries": records,
+            **({"delta": delta} if delta is not None else {}),
             "token_estimator": (tokenization or {}).get("method", "ceil(utf8_bytes/4)"),
             **(
                 {

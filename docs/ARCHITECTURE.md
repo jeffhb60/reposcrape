@@ -65,13 +65,14 @@ The legacy `collect_files()`, `build_structure()` and `write_output()` APIs rema
 | `test_budget_overflow.py` | Oversized policy validation, skip manifests, Unicode/JSON reconstruction, hard safety limits |
 | `test_profiles.py` | Portable schema, safe replacement, revalidated selection and CLI/API profile workflow |
 | `test_tokenization.py` | Full serialized part counting, optional local BPE, model budget packing, cumulative failures |
+| `test_snapshots.py` | Immutable baselines, change detection, scope binding, safety, budgets, chaining and cancellation |
 | `test_entrypoints.py` | CLI dispatch, errors, version and JSON/manifest options |
 
 Run a group with `uv run --locked pytest tests/test_hardening.py -v`. The original 27 tests remain unchanged. The CI workflow executes the entire suite plus lint, formatting, packaging and CLI smoke checks on Windows and Linux with Python 3.12. Symlink creation tests skip only when the platform lacks permission to create the test symlinks. Interactive GUI behavior should also be smoke-tested on a desktop.
 
 ## Future work
 
-Future work includes incremental exports, change detection, and relevance recommendations. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
+Future work includes relevance recommendations and intelligent context selection. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
 
 ## Desktop acceptance checklist
 
@@ -95,3 +96,43 @@ Phase 3 desktop acceptance:
 3. Export selected files; verify the context and manifest counts. Confirm changing root/output clears selection.
 4. Relaunch with the model-token extra, select an encoding and export. Verify the tokenizer attribution in the manifest.
 5. Set the total limit below the planned count and verify existing outputs are preserved.
+
+## Phase 4: Snapshot and delta pipeline
+
+`snapshots.py` implements the strict `reposcrape-snapshot-v1` schema. It records
+the represented export state (path, normalized-content SHA-256 and status),
+canonical selector scope, a hash of the resolved repository location and
+lineage output families. A deterministic snapshot ID hashes the canonical
+metadata. It is a corruption check, not authentication. Metadata reads are
+bounded and new baselines are immutable.
+
+The orchestrator optionally loads a baseline, checks scope/root identity and
+adds its output families to discovery exclusions. The existing bounded reader
+screens the entire file before fingerprinting. An unchanged fingerprint stops
+processing before formatting/spooling; a newly admissible file or modified
+representation goes through the normal oversize policy. The successor includes
+only unchanged represented paths and files staged for delivery. Changed/skipped
+paths absent from the successor are classified using discovery/skip reasons
+(including ancestor exclusions); missing discovery is not proof of deletion.
+
+The `reposcrape-delta-v1` metadata appears in the first context part and optional
+manifest. Serialization, byte estimation and exact model token counting all
+include the first-part metadata. Prior represented paths not in the successor
+must be discarded; changed paths replace the entire file (including all chunks).
+Snapshots are deliberately not portable profiles, nor Git commit IDs, nor
+proof of LLM receipt. The caller explicitly selects the baseline.
+
+The staged writer publishes context parts and manifest before the create-only
+snapshot. Atomic hard-link creation protects the snapshot from a concurrent
+overwrite; the existing multi-file publication is not transactional. On a
+filesystem or publication error, a subset of context files may already exist
+without a successor. A local filesystem supporting hard links is required.
+
+Phase 4 desktop acceptance:
+1. Export a full repository with a new snapshot using Incremental Options.
+2. Edit, add and delete files; choose that baseline and a different output and
+   new snapshot filename; export a delta and inspect the changed blocks and metadata.
+3. Choose the successor and export again without source edits. Verify no source
+   blocks, unless other eligible files changed.
+4. Try the original baseline with a different scope and verify safe refusal.
+5. Clear incremental options and confirm ordinary full/selected exports work.

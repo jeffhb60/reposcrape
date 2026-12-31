@@ -126,7 +126,9 @@ def safe_regular_file(root: Path, path: Path) -> bool:
 
 def default_exclusion(path: Path, is_dir: bool) -> str | None:
     name = path.name.casefold()
-    if name in GENERATED_DIRS or name.endswith((".egg-info", ".reposcrape-profile.json")):
+    if name in GENERATED_DIRS or name.endswith(
+        (".egg-info", ".reposcrape-profile.json", ".reposcrape-snapshot.json")
+    ):
         return "default_exclusion"
     if name == ".env" or name.startswith(".env.") or name in SENSITIVE_NAMES:
         return "sensitive_path"

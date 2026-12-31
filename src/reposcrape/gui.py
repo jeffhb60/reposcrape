@@ -15,6 +15,7 @@ from reposcrape.profiles import PROFILE_SUFFIX, ContextProfile, load_profile, sa
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
 from reposcrape.scraper import scrape_repo
 from reposcrape.selection.browser import SelectionBrowser
+from reposcrape.snapshots import SUFFIX, snapshot_path, validate_new_snapshot
 
 
 class RepoScrapeGUI:
@@ -36,6 +37,9 @@ class RepoScrapeGUI:
         self.status_var = tk.StringVar(value="Ready")
         self.oversized_var = tk.StringVar(value="error")
         self.selection_var = tk.StringVar(value="No file selection applied")
+        self.since_path: str | None = None
+        self.snapshot_path: str | None = None
+        self.snapshot_status = tk.StringVar(value="Full export; no snapshot")
         self.selected_paths: tuple[str, ...] | None = None
         self.selected_dirs: tuple[str, ...] | None = None
         self.events: queue.SimpleQueue[tuple[str, object]] = queue.SimpleQueue()
@@ -52,7 +56,7 @@ class RepoScrapeGUI:
         frame = ttk.Frame(self.root, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(12, weight=1)
+        frame.rowconfigure(13, weight=1)
 
         for row, label, variable, action, button_text in (
             (0, "Repository Root:", self.repo_var, self._browse_repo, "Browse..."),
@@ -110,33 +114,40 @@ class RepoScrapeGUI:
         self.load_button.grid(row=9, column=0, sticky=tk.EW, pady=4)
         self.save_button = ttk.Button(frame, text="Save Profile...", command=self._save_profile)
         self.save_button.grid(row=9, column=1, sticky=tk.W, padx=6, pady=4)
+        self.snapshot_button = ttk.Button(
+            frame, text="Incremental Options...", command=self._snapshot_options
+        )
+        self.snapshot_button.grid(row=10, column=0, sticky=tk.EW, pady=4)
+        ttk.Label(frame, textvariable=self.snapshot_status).grid(
+            row=10, column=1, columnspan=2, sticky=tk.W, padx=6
+        )
         self.selection_button = ttk.Button(
             frame, text="Browse and Select Files", command=self._open_selection
         )
-        self.selection_button.grid(row=10, column=0, sticky=tk.EW, pady=6)
+        self.selection_button.grid(row=11, column=0, sticky=tk.EW, pady=6)
         ttk.Label(frame, textvariable=self.selection_var).grid(
-            row=10, column=1, columnspan=2, sticky=tk.W, padx=6
+            row=11, column=1, columnspan=2, sticky=tk.W, padx=6
         )
         self.run_button = ttk.Button(
             frame, text="Export Entire Repository", command=self._start_full_export
         )
-        self.run_button.grid(row=11, column=0, sticky=tk.EW, pady=8)
+        self.run_button.grid(row=12, column=0, sticky=tk.EW, pady=8)
         self.selected_button = ttk.Button(
             frame,
             text="Export Selected Files",
             command=lambda: self._start_scrape(selected=True),
             state=tk.DISABLED,
         )
-        self.selected_button.grid(row=11, column=1, sticky=tk.EW, padx=6, pady=8)
+        self.selected_button.grid(row=12, column=1, sticky=tk.EW, padx=6, pady=8)
         self.cancel_button = ttk.Button(
             frame, text="Cancel", state=tk.DISABLED, command=self._cancel
         )
-        self.cancel_button.grid(row=11, column=2, sticky=tk.EW, padx=(6, 0), pady=8)
+        self.cancel_button.grid(row=12, column=2, sticky=tk.EW, padx=(6, 0), pady=8)
         self.log_text = scrolledtext.ScrolledText(frame, height=12, state=tk.DISABLED)
-        self.log_text.grid(row=12, column=0, columnspan=3, sticky=tk.NSEW)
+        self.log_text.grid(row=13, column=0, columnspan=3, sticky=tk.NSEW)
         ttk.Label(
             frame, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 3)
-        ).grid(row=13, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0))
+        ).grid(row=14, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0))
 
     def _invalidate_selection(self, *_args) -> None:
         self.selected_paths = None
@@ -145,13 +156,79 @@ class RepoScrapeGUI:
         self._update_actions()
 
     def _update_actions(self) -> None:
-        self.run_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
+        self.run_button.configure(
+            state=tk.DISABLED if self.running else tk.NORMAL,
+            text="Export Repository Delta" if self.since_path else "Export Entire Repository",
+        )
+        self.snapshot_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.selection_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.load_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.save_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.selected_button.configure(
-            state=tk.NORMAL if self._has_selection() and not self.running else tk.DISABLED
+            state=tk.NORMAL if self._has_selection() and not self.running else tk.DISABLED,
+            text="Export Selected Delta" if self.since_path else "Export Selected Files",
         )
+
+    def _snapshot_options(self) -> None:
+        if self.running:
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Incremental Export")
+        dialog.transient(self.root)
+        dialog.columnconfigure(1, weight=1)
+        baseline = tk.StringVar(value=self.since_path or "")
+        destination = tk.StringVar(value=self.snapshot_path or "")
+        types = [("RepoScrape snapshot", "*" + SUFFIX)]
+
+        def browse_baseline() -> None:
+            if path := filedialog.askopenfilename(parent=dialog, filetypes=types):
+                baseline.set(path)
+
+        def browse_destination() -> None:
+            if path := filedialog.asksaveasfilename(
+                parent=dialog, filetypes=types, defaultextension=SUFFIX
+            ):
+                destination.set(path)
+
+        for row, label, variable, browse in (
+            (0, "Baseline (optional)", baseline, browse_baseline),
+            (1, "New snapshot (optional)", destination, browse_destination),
+        ):
+            ttk.Label(dialog, text=label).grid(row=row, column=0, padx=8, pady=8)
+            ttk.Entry(dialog, textvariable=variable, width=48).grid(row=row, column=1, sticky=tk.EW)
+            ttk.Button(dialog, text="Browse...", command=browse).grid(row=row, column=2, padx=8)
+            ttk.Button(dialog, text="Clear", command=lambda var=variable: var.set("")).grid(
+                row=row, column=3, padx=(0, 8)
+            )
+        ttk.Label(
+            dialog,
+            text="Use the same repository and selection as the baseline. A new snapshot is "
+            "never selected automatically; save only to a new filename.",
+            wraplength=540,
+        ).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=8, pady=8)
+
+        def apply() -> None:
+            try:
+                old = baseline.get().strip() or None
+                new = destination.get().strip() or None
+                if old and not snapshot_path(old).is_file():
+                    raise ValueError("Choose an existing baseline")
+                if new:
+                    validate_new_snapshot(snapshot_path(new))
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Snapshot Error", str(exc), parent=dialog)
+                return
+            self.since_path, self.snapshot_path = old, new
+            self.snapshot_status.set(
+                ("Delta: " + Path(old).name if old else "Full export")
+                + ("; save snapshot" if new else "; no new snapshot")
+            )
+            self._update_actions()
+            dialog.destroy()
+
+        ttk.Button(dialog, text="Apply", command=apply).grid(row=3, column=2, pady=8)
+        ttk.Button(dialog, text="Cancel", command=dialog.destroy).grid(row=3, column=3, pady=8)
+        dialog.grab_set()
 
     def _has_selection(self) -> bool:
         return bool(self.selected_paths or self.selected_dirs)
@@ -333,16 +410,18 @@ class RepoScrapeGUI:
         self.status_var.set("Scraping...")
         threading.Thread(
             target=self._run_worker,
-            args=(repo, output, profile),
+            args=(repo, output, profile, self.since_path, self.snapshot_path),
         ).start()
 
-    def _run_worker(self, repo, output, profile: ContextProfile) -> None:
+    def _run_worker(self, repo, output, profile: ContextProfile, since=None, snapshot=None) -> None:
         try:
             written = scrape_repo(
                 repo,
                 output,
                 progress=lambda msg: self.events.put(("log", msg)),
                 cancel_event=self.cancel_event,
+                **({"since": since} if since is not None else {}),
+                **({"snapshot": snapshot} if snapshot is not None else {}),
                 **profile.export_kwargs(),
             )
         except ScrapeCancelled:

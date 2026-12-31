@@ -39,6 +39,8 @@ def test_browser_applies_only_explicit_nonempty_snapshot(tmp_path):
 def test_selection_invalidation_and_running_state():
     app = SimpleNamespace(
         running=False,
+        since_path=None,
+        snapshot_button=Mock(),
         selected_paths=None,
         selected_dirs=None,
         load_button=Mock(),
@@ -52,15 +54,21 @@ def test_selection_invalidation_and_running_state():
     app._has_selection = lambda: gui.RepoScrapeGUI._has_selection(app)
     gui.RepoScrapeGUI._apply_selection(app, ("/file.py",))
     assert app.selected_paths == ("/file.py",)
-    app.selected_button.configure.assert_called_with(state=gui.tk.NORMAL)
+    app.selected_button.configure.assert_called_with(
+        state=gui.tk.NORMAL, text="Export Selected Files"
+    )
     app.running = True
     app._update_actions()
-    app.selected_button.configure.assert_called_with(state=gui.tk.DISABLED)
+    app.selected_button.configure.assert_called_with(
+        state=gui.tk.DISABLED, text="Export Selected Files"
+    )
     app.selection_button.configure.assert_called_with(state=gui.tk.DISABLED)
     app.running = False
     gui.RepoScrapeGUI._invalidate_selection(app)
     assert app.selected_paths is None
-    app.selected_button.configure.assert_called_with(state=gui.tk.DISABLED)
+    app.selected_button.configure.assert_called_with(
+        state=gui.tk.DISABLED, text="Export Selected Files"
+    )
 
 
 def test_selected_worker_forwards_exact_snapshot_and_policy(monkeypatch):
@@ -174,3 +182,20 @@ def test_loaded_profile_roundtrip_retains_directory_scope_and_limits():
     app._update_actions.assert_called_once()
     gui.RepoScrapeGUI._invalidate_selection(app)
     assert not gui.RepoScrapeGUI._has_selection(app)
+
+
+def test_incremental_worker_forwards_snapshot_paths(monkeypatch):
+    fake = Mock(return_value=["delta.txt"])
+    monkeypatch.setattr(gui, "scrape_repo", fake)
+    app = SimpleNamespace(events=queue.SimpleQueue(), cancel_event=Event())
+    gui.RepoScrapeGUI._run_worker(
+        app,
+        "repo",
+        "delta.txt",
+        ContextProfile(),
+        "first.reposcrape-snapshot.json",
+        "next.reposcrape-snapshot.json",
+    )
+    assert fake.call_args.kwargs["since"] == "first.reposcrape-snapshot.json"
+    assert fake.call_args.kwargs["snapshot"] == "next.reposcrape-snapshot.json"
+    assert app.events.get_nowait() == ("success", ["delta.txt"])
