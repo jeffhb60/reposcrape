@@ -2,7 +2,7 @@
 
 **Version:** `0.1.0`\
 **License:** MIT\
-**Python:** 3.12+ (3.12 tested)\
+**Python:** 3.9+ (3.13 tested)\
 **Runtime Dependencies:** None (Python standard library + `tkinter` only)
 
 ---
