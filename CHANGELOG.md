@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0]
+
+### Added
+- Metadata-only repository index, file and directory selection, path search,
+  extension filtering, safe previews and estimated selection reduction.
+- Explicit selected-file export in the desktop GUI, repeatable CLI include
+  selectors, and API allowlists with selected-only context trees.
+- Opt-in skip and split policies for oversized token-budget blocks, with
+  numbered text/JSON chunks and manifest records.
+
+### Changed
+- Revalidate selection against the current ignore, output, size and secret
+  rules at export time. Empty or wholly ineligible selections fail closed.
+- Retain full-repository export as a separate explicit action. Changing
+  repository or export eligibility settings invalidates applied selections.
+- Coalesce pending preview requests to one worker per browser.
+- Preserve existing fixed-part exports, default budget errors and schemas.
+
 ## [0.1.1] - 2026-12-31
 
 ### Added
@@ -43,6 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Test suite (`tests/`)**: 27 unit and locked regression contract tests (`test_regression.py`) with shared fixtures (`sample_repo`, `empty_repo`, `windows_style_repo`).
 - **Documentation & repo hygiene**: Detailed `README.md` with Mermaid architecture and threading diagrams, example `.repoignore`, `.gitignore`, and MIT `LICENSE`.
 
-[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.2.0...HEAD
 [0.1.1]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.1
-[0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0
+[0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0[0.2.0]: https://github.com/jeffhb60/reposcrape/compare/v0.1.1...v0.2.0
