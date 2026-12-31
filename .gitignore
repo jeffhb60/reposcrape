@@ -18,3 +18,5 @@ dist/
 
 # IDE settings
 .idea/
+# Lint cache
+.ruff_cache/

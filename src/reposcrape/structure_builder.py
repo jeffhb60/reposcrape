@@ -1,42 +1,35 @@
-"""Build a Unicode box-drawing tree representation of a repository."""
+"""Render a Unicode tree from the shared discovery inventory."""
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
+from reposcrape.discovery import discover
 from reposcrape.ignore_loader import IgnoreMatcher
 
 
-def _sorted_entries(directory: Path, matcher: IgnoreMatcher) -> list[Path]:
-    """Return non-ignored child entries, directories first, then alphabetically."""
-    try:
-        children = list(directory.iterdir())
-    except OSError:
-        return []
+def render_structure(root: Path, entries: Iterable[tuple[Path, bool]]) -> str:
+    children: dict[Path, list[tuple[Path, bool]]] = defaultdict(list)
+    for path, is_dir in entries:
+        children[path.parent].append((path, is_dir))
+    lines = [f"{root.name}/"]
 
-    visible = [entry for entry in children if not matcher.should_ignore(entry)]
-    visible.sort(key=lambda p: (not p.is_dir(), p.name.lower(), p.name))
-    return visible
+    def walk(directory: Path, prefix: str) -> None:
+        items = children[directory]
+        for idx, (path, is_dir) in enumerate(items):
+            last = idx == len(items) - 1
+            lines.append(
+                prefix + ("└── " if last else "├── ") + path.name + ("/" if is_dir else "")
+            )
+            if is_dir:
+                walk(path, prefix + ("    " if last else "│   "))
+
+    walk(root, "")
+    return "\n".join(lines)
 
 
 def build_structure(root: str | Path, matcher: IgnoreMatcher) -> str:
-    """Walk *root* (skipping ignored entries) and render a Unicode tree string."""
     root_path = Path(root).expanduser().resolve()
-    lines: list[str] = [f"{root_path.name}/"]
-
-    def _walk(directory: Path, prefix: str) -> None:
-        entries = _sorted_entries(directory, matcher)
-        last_index = len(entries) - 1
-
-        for idx, entry in enumerate(entries):
-            is_last = idx == last_index
-            connector = "└── " if is_last else "├── "
-            display_name = f"{entry.name}/" if entry.is_dir() else entry.name
-            lines.append(f"{prefix}{connector}{display_name}")
-
-            if entry.is_dir():
-                extension = "    " if is_last else "│   "
-                _walk(entry, prefix + extension)
-
-    _walk(root_path, "")
-    return "\n".join(lines)
+    return render_structure(root_path, discover(root_path, matcher))

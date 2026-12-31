@@ -1,4 +1,10 @@
-"""Parse and match .gitignore, .dockerignore, and .repoignore rules."""
+"""Git-style root/nested rules plus RepoScrape-specific root overrides.
+
+Git rules use POSIX patterns and escaped syntax. Legacy Windows separator
+patterns are accepted when they have a trailing backslash or a backslash
+before an ordinary character. Docker and RepoScrape rules are interpreted
+using the same matcher, not Docker's exact matching semantics.
+"""
 
 from __future__ import annotations
 
@@ -6,150 +12,147 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-IGNORE_FILES: tuple[str, ...] = (".gitignore", ".dockerignore", ".repoignore")
+from reposcrape.safety import DEFAULT_MAX_FILE_BYTES, safe_regular_file
+
+IGNORE_FILES = (".gitignore", ".dockerignore", ".repoignore")
 
 
 @dataclass(frozen=True)
 class _Rule:
-    raw: str
     regex: re.Pattern[str]
     dir_only: bool
     negated: bool
 
 
 def _glob_to_regex(pattern: str) -> str:
-    """Convert a normalized POSIX glob pattern into a regex body."""
-    out: list[str] = []
+    out = []
     i = 0
-    n = len(pattern)
-    while i < n:
+    while i < len(pattern):
         ch = pattern[i]
-        if ch == "*":
-            if i + 1 < n and pattern[i + 1] == "*":
-                # Handle **/ , /** , and bare **
-                if i + 2 < n and pattern[i + 2] == "/":
+        if ch == "\\" and i + 1 < len(pattern):
+            i += 1
+            out.append(re.escape(pattern[i]))
+        elif ch == "*":
+            if pattern[i : i + 2] == "**":
+                if pattern[i + 2 : i + 3] == "/":
                     out.append("(?:.*/)?")
-                    i += 3
+                    i += 2
                 else:
                     out.append(".*")
-                    i += 2
+                    i += 1
             else:
                 out.append("[^/]*")
-                i += 1
         elif ch == "?":
             out.append("[^/]")
-            i += 1
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end > i + 1:
+                chars = pattern[i + 1 : end]
+                if chars.startswith("!"):
+                    chars = "^" + chars[1:]
+                elif chars.startswith("^"):
+                    chars = "\\" + chars
+                candidate = "(?!/)[" + chars + "]"
+                try:
+                    re.compile(candidate)
+                except re.error:
+                    out.append(re.escape(ch))
+                else:
+                    out.append(candidate)
+                    i = end
+            else:
+                out.append(re.escape(ch))
         else:
             out.append(re.escape(ch))
-            i += 1
+        i += 1
     return "".join(out)
 
 
 def _compile_rule(line: str) -> _Rule | None:
-    """Compile one ignore-file line into a _Rule, or None if blank/comment."""
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
+    # A backslash before a trailing space makes that space significant.
+    line = re.sub(r"(?<!\\) +$", "", line)
+    if not line or line.startswith("#"):
         return None
-
-    negated = False
-    if stripped.startswith("!"):
-        negated = True
-        stripped = stripped[1:]
-        if not stripped:
-            return None
-
-    # Normalize Windows backslashes to POSIX separators
-    normalized = stripped.replace("\\", "/")
-
-    dir_only = normalized.endswith("/")
-    if dir_only:
-        normalized = normalized.rstrip("/")
-        if not normalized:
-            return None
-
-    anchored = normalized.startswith("/")
-    if anchored:
-        normalized = normalized.lstrip("/")
-        if not normalized:
-            return None
-
-    # Patterns containing an internal slash (e.g. "a/b") are anchored to root,
-    # unless they start with "**/" which already matches at any depth.
-    if "/" in normalized and not normalized.startswith("**/"):
-        anchored = True
-
-    body = _glob_to_regex(normalized)
+    negated = line.startswith("!")
+    if negated:
+        line = line[1:]
+    # Preserve the original documented Windows-style paths while supporting
+    # escaped leading !/# and escaped glob characters in POSIX-style rules.
+    if line.endswith("\\") or re.search(r"\\[A-Za-z0-9_.]", line):
+        line = line.replace("\\", "/")
+    dir_only = line.endswith("/")
+    line = line.rstrip("/")
+    anchored = line.startswith("/")
+    line = line.lstrip("/")
+    if not line:
+        return None
+    anchored = anchored or ("/" in line and not line.startswith("**/"))
     prefix = "^" if anchored else "(?:^|/)"
-    # Match either the path itself or anything nested beneath it
-    full_pattern = f"{prefix}{body}(?:/.*)?$"
-
-    return _Rule(
-        raw=line,
-        regex=re.compile(full_pattern),
-        dir_only=dir_only,
-        negated=negated,
-    )
+    return _Rule(re.compile(prefix + _glob_to_regex(line) + "$"), dir_only, negated)
 
 
 class IgnoreMatcher:
-    """Loads .gitignore, .dockerignore, and .repoignore from a repository root."""
+    """Nested .gitignore rules, then root .dockerignore and .repoignore overrides."""
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
-        self._rules: list[_Rule] = []
-        self._load_all()
+        self._git_cache: dict[Path, list[_Rule]] = {}
+        self._overrides = [
+            rule for filename in IGNORE_FILES[1:] for rule in self._load(self.root / filename)
+        ]
 
-    def _load_all(self) -> None:
-        for filename in IGNORE_FILES:
-            ignore_path = self.root / filename
-            if not ignore_path.is_file():
-                continue
-            try:
-                text = ignore_path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for line in text.splitlines():
-                rule = _compile_rule(line)
-                if rule is not None:
-                    self._rules.append(rule)
+    def _load(self, path: Path) -> list[_Rule]:
+        if not path.exists() and not path.is_symlink():
+            return []
+        if not safe_regular_file(self.root, path):
+            raise ValueError(f"Unsafe ignore file: {path.relative_to(self.root).as_posix()}")
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(DEFAULT_MAX_FILE_BYTES + 1)
+            if len(raw) > DEFAULT_MAX_FILE_BYTES:
+                raise ValueError(
+                    f"Ignore file exceeds 1 MiB: {path.relative_to(self.root).as_posix()}"
+                )
+            return [
+                rule
+                for line in raw.decode("utf-8-sig").splitlines()
+                if (rule := _compile_rule(line)) is not None
+            ]
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(
+                f"Cannot read ignore file: {path.relative_to(self.root).as_posix()}"
+            ) from exc
+
+    def _git_rules(self, directory: Path) -> list[_Rule]:
+        if directory not in self._git_cache:
+            self._git_cache[directory] = self._load(directory / ".gitignore")
+        return self._git_cache[directory]
 
     def should_ignore(self, path: str | Path) -> bool:
-        """Return True if *path* should be ignored according to loaded rules."""
         candidate = Path(path)
         if not candidate.is_absolute():
             candidate = self.root / candidate
-        resolved = candidate.resolve()
-
         try:
-            rel_path = resolved.relative_to(self.root)
+            relative = candidate.relative_to(self.root)
         except ValueError:
-            # Paths outside the repo root are never ignored
             return False
-
-        rel_posix = rel_path.as_posix()
-        if rel_posix in ("", "."):
+        if not relative.parts or ".." in relative.parts:
             return False
-
-        is_dir = resolved.is_dir()
-        ignored = False
-
-        for rule in self._rules:
-            if not rule.regex.search(rel_posix):
-                continue
-            if rule.dir_only and not is_dir:
-                # A dir-only rule like "dist/" matches files *inside* dist/
-                # (i.e. dist/app.js), but NOT a plain file named "dist".
-                if not self._matches_ancestor_dir(rel_posix, rule.regex):
-                    continue
-            ignored = not rule.negated
-
-        return ignored
-
-    @staticmethod
-    def _matches_ancestor_dir(rel_posix: str, regex: re.Pattern[str]) -> bool:
-        parts = rel_posix.split("/")
-        for i in range(1, len(parts)):
-            ancestor = "/".join(parts[:i])
-            if regex.search(ancestor):
+        # Evaluate each ancestor first. As in Git, a pruned directory cannot
+        # have descendants restored unless the directory itself is restored.
+        for depth in range(1, len(relative.parts) + 1):
+            part = Path(*relative.parts[:depth])
+            is_dir = depth < len(relative.parts) or candidate.is_dir()
+            ignored = False
+            for level in range(depth):
+                directory = self.root.joinpath(*relative.parts[:level])
+                scoped = Path(*relative.parts[level:depth]).as_posix()
+                for rule in self._git_rules(directory):
+                    if (not rule.dir_only or is_dir) and rule.regex.search(scoped):
+                        ignored = not rule.negated
+            for rule in self._overrides:
+                if (not rule.dir_only or is_dir) and rule.regex.search(part.as_posix()):
+                    ignored = not rule.negated
+            if ignored:
                 return True
         return False

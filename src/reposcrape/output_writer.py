@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import re
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
+
+from reposcrape.safety import is_link
 
 SEPARATOR = "-" * 43
 _SECTION_RULE = "=" * 50
@@ -95,6 +102,79 @@ def _normalize_output_path(output_name: str | Path) -> Path:
     return out_path
 
 
+def output_paths(output_name: str | Path, parts: int) -> list[Path]:
+    base = _normalize_output_path(output_name)
+    if parts == 1:
+        return [base]
+    return [base.with_name(f"{base.stem}_part{idx}{base.suffix}") for idx in range(1, parts + 1)]
+
+
+def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
+    """Exclude the base output and all its prior numbered parts."""
+    base = _normalize_output_path(output_name).absolute()
+    parent = base.parent.resolve()
+    pattern = re.compile(
+        re.escape(base.stem) + r"_part[0-9]+" + re.escape(base.suffix),
+        re.IGNORECASE if os.name == "nt" else 0,
+    )
+
+    def excluded(path: Path) -> bool:
+        if path.parent.resolve() != parent:
+            return False
+        if (
+            os.path.normcase(path.name) == os.path.normcase(base.name)
+            or pattern.fullmatch(path.name) is not None
+            or os.path.normcase(path.name) == os.path.normcase(manifest_path(base).name)
+        ):
+            return True
+        # Recognize previous exports after switching between TXT and JSON, without
+        # excluding ordinary source files sharing the same stem.
+        if (
+            path.suffix.lower() in {".txt", ".json"}
+            and re.fullmatch(
+                re.escape(base.stem) + r"(?:_part[0-9]+)?",
+                path.stem,
+                re.IGNORECASE if os.name == "nt" else 0,
+            )
+            and path.is_file()
+        ):
+            try:
+                validate_output(path)
+            except (OSError, ValueError):
+                return False
+            return True
+        return False
+
+    return excluded
+
+
+def manifest_path(output_name: str | Path) -> Path:
+    base = _normalize_output_path(output_name)
+    return base.with_name(f"{base.stem}_manifest.json")
+
+
+def validate_output(target: Path) -> None:
+    """Only replace previous RepoScrape exports, never arbitrary source files."""
+    if target.is_symlink() or target.exists():
+        if is_link(target) or not target.is_file():
+            raise ValueError(f"Unsafe output destination: {target.name}")
+        with target.open("rb") as stream:
+            prefix = stream.read(256)
+        valid = any(
+            prefix.startswith((first + "\n" + _SECTION_RULE + "\n").encode())
+            or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
+            for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
+        )
+        valid = valid or prefix.startswith(
+            (
+                b'{\n  "schema": "reposcrape-manifest-v1",',
+                b'{"schema":"reposcrape-context-v1",',
+            )
+        )
+        if not valid:
+            raise ValueError(f"Refusing to overwrite non-export file: {target.name}")
+
+
 def write_output(
     structure: str,
     files: list[tuple[str, str]],
@@ -105,21 +185,57 @@ def write_output(
     if parts < 1:
         raise ValueError("parts must be >= 1")
 
-    base_path = _normalize_output_path(output_name)
-    base_path.parent.mkdir(parents=True, exist_ok=True)
-
+    targets = output_paths(output_name, parts)
     groups = split_files(files, parts)
-    written: list[str] = []
 
-    for part_idx, group in enumerate(groups, start=1):
-        if parts == 1:
-            target_path = base_path
-        else:
-            target_path = base_path.parent / f"{base_path.stem}_part{part_idx}{base_path.suffix}"
+    def writer(group: list[tuple[str, str]], number: int) -> Callable[[TextIO], None]:
+        def write(stream: TextIO) -> None:
+            stream.write(
+                _part1_header(structure) if number == 1 else _continued_header(number, parts)
+            )
+            for path, content in group:
+                stream.write(format_file_block(path, content))
 
-        header = _part1_header(structure) if part_idx == 1 else _continued_header(part_idx, parts)
-        blocks = "".join(format_file_block(path, content) for path, content in group)
-        target_path.write_text(header + blocks, encoding="utf-8")
-        written.append(str(target_path))
+        return write
 
-    return written
+    stage_outputs(
+        [
+            (target, writer(group, i))
+            for i, (target, group) in enumerate(zip(targets, groups, strict=True), start=1)
+        ]
+    )
+    return [str(target) for target in targets]
+
+
+def stage_outputs(
+    outputs: list[tuple[Path, Callable[[TextIO], None]]],
+    check_cancel: Callable[[], None] = lambda: None,
+) -> None:
+    """Stage every output before publishing; cancellation leaves existing outputs intact.
+
+    Each final replacement is atomic, but a multi-file publication is not a filesystem
+    transaction. An OS error during replacement can leave a subset published.
+    """
+    staged: list[tuple[Path, Path]] = []
+    if len({target.resolve() for target, _ in outputs}) != len(outputs):
+        raise ValueError("Output destinations collide")
+    try:
+        for target, writer in outputs:
+            check_cancel()
+            validate_output(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False
+            ) as stream:
+                temp_path = Path(stream.name)
+                staged.append((temp_path, target))
+                writer(stream)
+        for _, target in staged:
+            validate_output(target)
+        check_cancel()
+        # Once publication starts, finish it rather than interrupting between parts.
+        for temp_path, target in staged:
+            os.replace(temp_path, target)
+    finally:
+        for temp_path, _ in staged:
+            temp_path.unlink(missing_ok=True)
