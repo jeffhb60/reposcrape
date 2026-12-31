@@ -12,6 +12,7 @@ from reposcrape import __version__
 from reposcrape.export_plan import ScrapeCancelled
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
 from reposcrape.scraper import scrape_repo
+from reposcrape.selection.browser import SelectionBrowser
 
 
 class RepoScrapeGUI:
@@ -74,7 +75,9 @@ class RepoScrapeGUI:
         )
         choice.grid(row=5, column=2, sticky=tk.W)
         choice.bind("<<ComboboxSelected>>", self._change_format)
-        self.run_button = ttk.Button(frame, text="Scrape Repository", command=self._start_scrape)
+        self.run_button = ttk.Button(
+            frame, text="Export Entire Repository", command=self._start_scrape
+        )
         self.run_button.grid(row=6, column=0, columnspan=2, sticky=tk.EW, pady=8)
         self.cancel_button = ttk.Button(
             frame, text="Cancel", state=tk.DISABLED, command=self._cancel
@@ -85,6 +88,23 @@ class RepoScrapeGUI:
         ttk.Label(
             frame, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 3)
         ).grid(row=8, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0))
+        ttk.Button(frame, text="Browse and Select Files", command=self._open_selection).grid(
+            row=9, column=0, columnspan=3, sticky=tk.EW, pady=6
+        )
+
+    def _open_selection(self) -> None:
+        try:
+            root = self.repo_var.get().strip()
+            limit = int(self.max_bytes_var.get())
+            output = self.output_var.get().strip()
+            if not root or not Path(root).expanduser().is_dir() or limit < 1 or not output:
+                raise ValueError("Select a repository, output filename and positive file limit.")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", str(exc))
+            return
+        browser = SelectionBrowser(self.root, root, limit, output)
+        browser.transient(self.root)
+        browser.grab_set()
 
     def _browse_repo(self) -> None:
         if selected := filedialog.askdirectory(title="Select Repository Root"):
