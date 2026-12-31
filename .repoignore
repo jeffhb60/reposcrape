@@ -1,0 +1,26 @@
+# Version control
+.git/
+
+# Virtual environments
+.venv/
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+
+# Linting & formatting
+.ruff_cache/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Build & distribution
+build/
+dist/
+*.egg-info/
+
+# IDE & editor settings
+.idea/
