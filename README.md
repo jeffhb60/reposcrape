@@ -2,7 +2,7 @@
 
 **Version:** `0.1.0`\
 **License:** MIT\
-**Python:** 3.9+ (3.13 tested)\
+**Python:** 3.12+ (3.12 tested)\
 **Runtime Dependencies:** None (Python standard library + `tkinter` only)
 
 ---
@@ -25,7 +25,7 @@ RepoScrape respects `.gitignore`, `.dockerignore`, and an optional `.repoignore`
 
 ### Runtime Requirements
 
-* **Python 3.9 or higher**
+* **Python 3.12 or higher**
 * **`tkinter`** (included with standard Python installers on Windows and macOS; on some Linux distributions, install via `sudo apt install python3-tk` or equivalent)
 * **No third-party runtime packages** — RepoScrape uses only the Python standard library (`pathlib`, `re`, `threading`, `dataclasses`, `tkinter`).
 * **Platforms:** Windows and Linux (cross-platform path handling via `pathlib`).
@@ -43,7 +43,7 @@ RepoScrape respects `.gitignore`, `.dockerignore`, and an optional `.repoignore`
 Clone the repository and sync the development environment with `uv`:
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/jeffhb60/reposcrape.git
 cd reposcrape
 uv sync
 ```
@@ -113,31 +113,45 @@ written = write_output(tree, files, "out.txt", parts=2)
 
 ---
 
-## Ignore-File Semantics
+## Safety and ignore rules
 
-RepoScrape reads ignore patterns from up to three optional files in the repository root, merged in order:
+RepoScrape works locally and never transmits data. Before reading files, it skips
+symlinks, junctions/reparse points, special files, common build/cache directories,
+version-control metadata, and sensitive filenames (including `.env*`, private-key
+files, and common credential files). These safety exclusions cannot be overridden
+by ignore-file negation. It also skips likely secret-containing files using
+heuristic content checks and files over the configurable 1 MiB default limit.
+These checks are not exhaustive: review exports before sharing them, especially
+with an LLM. File contents may include absolute paths or other personal data.
+Use a stable working tree, not an actively or adversarially modified directory.
 
-1. `.gitignore`
-2. `.dockerignore`
-3. `.repoignore` *(optional RepoScrape-specific exclusions)*
+Rules are evaluated from the root and nested `.gitignore` files, then the root
+`.dockerignore` and `.repoignore` as overrides. Later matching rules win within
+each visible directory. A directory must itself be re-included before any of its
+descendants can be visited. Missing rule files are optional; linked or unreadable
+rule files cause an error rather than silently disabling exclusions.
 
-Missing ignore files are skipped silently. Later rules override earlier ones, meaning `.repoignore` can override `.gitignore` (including re-including files via `!negation`).
+Supported patterns: `*`, `**`, `?`, character classes (e.g. `*.py[cod]`),
+root-relative paths, trailing slash for directories, `!` negation, `#` comments,
+and escaped special characters. Legacy Windows paths with a trailing backslash
+or backslash before an ordinary path character are normalized to POSIX separators;
+prefer forward slashes to avoid ambiguity. The matcher is Git-style, not a full
+Git or Docker implementation: it does not use global Git excludes, index/tracked
+status, or Docker-specific rule semantics. Root-only Docker/RepoScrape files and
+the legacy backslash convention are deliberate differences.
 
-| Pattern | Behavior |
-| --- | --- |
-| `foo` | Matches any file or directory named `foo` at any depth |
-| `*.log` | Matches files ending in `.log` at any depth |
-| `dir/` | Matches a directory named `dir` and everything inside it |
-| `/dir` | Anchored to the repository root only |
-| `**/secret.txt` | Matches `secret.txt` at any depth |
-| `!keep.log` | Negates a previous match (re-includes the file) |
-| `# comment` | Ignored comment line |
-| `dist\` | Windows backslashes are normalized to `/` so rules work on all platforms |
+The base output filename and all its numbered parts are excluded from discovery.
+Existing non-export files are never intentionally overwritten; prior RepoScrape
+text exports are recognized by their format header and may be replaced.
+Choose a dedicated output directory for snapshots.
 
-**Notes:**
+### Headless CLI
 
-* Ignore files themselves are **not** auto-excluded unless a pattern explicitly matches them.
-* Paths outside the repository root are never ignored.
+```bash
+uv run reposcrape --repo . --out ../repo_dump.txt --parts 3 --max-file-bytes 1048576
+```
+
+No arguments (or `--gui`) launches the desktop app.
 
 ---
 
@@ -170,7 +184,7 @@ FILE CONTENTS
 
 ```
 
-* Paths always begin with `/` and are **repo-rooted** (the absolute local filesystem path never appears).
+* Paths always begin with `/` and are **repo-rooted** (headers omit the absolute local filesystem path; file contents may still contain it).
 * The separator is always **43 dashes** (`SEPARATOR = "-" * 43`).
 * Binary or unreadable files emit `[Binary file or unreadable content]` instead of raising an error.
 
@@ -437,8 +451,6 @@ source = ["src/reposcrape"]
 
 The following limitations exist in **`v0.1.0`** and are being considered for future releases:
 
-* **Headless CLI**: Currently only the `tkinter` GUI is wired to the entry point. A stdlib `argparse` CLI (e.g., `reposcrape --repo . --out dump.txt --parts 3`) is planned for scripting and headless servers.
-* **Auto-excluding `.git/`**: `.git/` is not automatically excluded right now; users must include it in `.gitignore` or `.repoignore`. A toggleable default exclusion for `.git/` is planned.
 * **Cancel button in GUI**: Long-running scrapes on large repositories cannot be cancelled mid-run yet. Adding cooperative cancellation via `threading.Event` is planned.
 * **Smarter binary detection**: Binary detection is currently heuristic (UTF-8 decode failure or null-byte presence). Optional MIME/magic-byte or extension-based detection is under consideration.
 * **Alternative split strategies**: Output is currently split by approximate character size. Splitting by file count, token estimate, or max bytes per part is under consideration.

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import re
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
+
+from reposcrape.safety import is_link
 
 SEPARATOR = "-" * 43
 _SECTION_RULE = "=" * 50
@@ -95,6 +101,47 @@ def _normalize_output_path(output_name: str | Path) -> Path:
     return out_path
 
 
+def output_paths(output_name: str | Path, parts: int) -> list[Path]:
+    base = _normalize_output_path(output_name)
+    if parts == 1:
+        return [base]
+    return [base.with_name(f"{base.stem}_part{idx}{base.suffix}") for idx in range(1, parts + 1)]
+
+
+def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
+    """Exclude the base output and all its prior numbered parts."""
+    base = _normalize_output_path(output_name).absolute()
+    parent = base.parent.resolve()
+    pattern = re.compile(
+        re.escape(base.stem) + r"_part[0-9]+" + re.escape(base.suffix),
+        re.IGNORECASE if os.name == "nt" else 0,
+    )
+
+    def excluded(path: Path) -> bool:
+        return path.parent.resolve() == parent and (
+            os.path.normcase(path.name) == os.path.normcase(base.name)
+            or pattern.fullmatch(path.name) is not None
+        )
+
+    return excluded
+
+
+def validate_output(target: Path) -> None:
+    """Only replace previous RepoScrape exports, never arbitrary source files."""
+    if target.is_symlink() or target.exists():
+        if is_link(target) or not target.is_file():
+            raise ValueError(f"Unsafe output destination: {target.name}")
+        with target.open("rb") as stream:
+            prefix = stream.read(256)
+        valid = any(
+            prefix.startswith((first + "\n" + _SECTION_RULE + "\n").encode())
+            or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
+            for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
+        )
+        if not valid:
+            raise ValueError(f"Refusing to overwrite non-export file: {target.name}")
+
+
 def write_output(
     structure: str,
     files: list[tuple[str, str]],
@@ -105,21 +152,28 @@ def write_output(
     if parts < 1:
         raise ValueError("parts must be >= 1")
 
-    base_path = _normalize_output_path(output_name)
-    base_path.parent.mkdir(parents=True, exist_ok=True)
-
+    targets = output_paths(output_name, parts)
+    for target in targets:
+        validate_output(target)
     groups = split_files(files, parts)
     written: list[str] = []
 
-    for part_idx, group in enumerate(groups, start=1):
-        if parts == 1:
-            target_path = base_path
-        else:
-            target_path = base_path.parent / f"{base_path.stem}_part{part_idx}{base_path.suffix}"
-
+    for part_idx, (target, group) in enumerate(zip(targets, groups, strict=True), start=1):
+        target.parent.mkdir(parents=True, exist_ok=True)
         header = _part1_header(structure) if part_idx == 1 else _continued_header(part_idx, parts)
-        blocks = "".join(format_file_block(path, content) for path, content in group)
-        target_path.write_text(header + blocks, encoding="utf-8")
-        written.append(str(target_path))
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            try:
+                stream.write(header)
+                for path, content in group:
+                    stream.write(format_file_block(path, content))
+                stream.close()
+                validate_output(target)
+                os.replace(temp_path, target)
+            finally:
+                temp_path.unlink(missing_ok=True)
+        written.append(str(target))
 
     return written

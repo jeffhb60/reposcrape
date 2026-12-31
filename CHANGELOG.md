@@ -20,5 +20,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Test suite (`tests/`)**: 27 unit and locked regression contract tests (`test_regression.py`) with shared fixtures (`sample_repo`, `empty_repo`, `windows_style_repo`).
 - **Documentation & repo hygiene**: Detailed `README.md` with Mermaid architecture and threading diagrams, example `.repoignore`, `.gitignore`, and MIT `LICENSE`.
 
-[Unreleased]: https://github.com/<owner>/reposcrape/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/<owner>/reposcrape/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0

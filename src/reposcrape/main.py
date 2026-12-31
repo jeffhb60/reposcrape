@@ -1,17 +1,8 @@
-"""Standalone launcher for RepoScrape."""
+"""Compatibility launcher for the desktop GUI."""
 
-from __future__ import annotations
+from reposcrape.__main__ import launch_gui
 
-import tkinter as tk
-
-from reposcrape import RepoScrapeGUI
-
-
-def main() -> None:
-    root = tk.Tk()
-    RepoScrapeGUI(root)
-    root.mainloop()
-
+main = launch_gui
 
 if __name__ == "__main__":
     main()

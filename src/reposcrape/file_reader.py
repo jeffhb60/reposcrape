@@ -1,46 +1,49 @@
-"""Walk a repository and read all non-ignored files with binary safety."""
+"""Read permitted UTF-8 source files with bounded reads."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from reposcrape.discovery import discover
 from reposcrape.ignore_loader import IgnoreMatcher
+from reposcrape.safety import DEFAULT_MAX_FILE_BYTES, contains_secret, safe_regular_file
 
 BINARY_PLACEHOLDER = "[Binary file or unreadable content]"
 
 
-def _read_text_safe(path: Path) -> str:
-    """Read UTF-8 text from *path*, returning BINARY_PLACEHOLDER if unreadable/binary."""
+def read_entry(root: Path, path: Path, max_file_bytes: int) -> tuple[str | None, str]:
+    """Return content and a status; never read more than the configured limit + 1."""
+    if not safe_regular_file(root, path):
+        return None, "unsafe_path"
     try:
-        text = path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
-        return BINARY_PLACEHOLDER
-
+        if path.stat().st_size > max_file_bytes:
+            return None, "too_large"
+        with path.open("rb") as stream:
+            data = stream.read(max_file_bytes + 1)
+        if len(data) > max_file_bytes:
+            return None, "too_large"
+    except OSError:
+        return BINARY_PLACEHOLDER, "unreadable"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return BINARY_PLACEHOLDER, "binary"
     if "\x00" in text:
-        return BINARY_PLACEHOLDER
-    return text
+        return BINARY_PLACEHOLDER, "binary"
+    if contains_secret(text):
+        return None, "sensitive_content"
+    return text.replace("\r\n", "\n").replace("\r", "\n"), "included"
 
 
-def collect_files(root: str | Path, matcher: IgnoreMatcher) -> list[tuple[str, str]]:
-    """Collect (repo_relative_posix_path, content) pairs for all non-ignored files."""
+def collect_files(
+    root: str | Path, matcher: IgnoreMatcher, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
+) -> list[tuple[str, str]]:
+    """Compatibility API returning permitted files as in-memory pairs."""
     root_path = Path(root).expanduser().resolve()
-    collected: list[tuple[str, str]] = []
-
-    def _walk(directory: Path) -> None:
-        try:
-            children = list(directory.iterdir())
-        except OSError:
-            return
-
-        visible = [entry for entry in children if not matcher.should_ignore(entry)]
-        visible.sort(key=lambda p: (not p.is_dir(), p.name.lower(), p.name))
-
-        for entry in visible:
-            if entry.is_dir():
-                _walk(entry)
-            elif entry.is_file():
-                rel_posix = "/" + entry.relative_to(root_path).as_posix()
-                collected.append((rel_posix, _read_text_safe(entry)))
-
-    _walk(root_path)
+    collected = []
+    for path, is_dir in discover(root_path, matcher):
+        if not is_dir:
+            content, _ = read_entry(root_path, path, max_file_bytes)
+            if content is not None:
+                collected.append(("/" + path.relative_to(root_path).as_posix(), content))
     return collected
