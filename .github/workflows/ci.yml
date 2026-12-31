@@ -25,5 +25,6 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked pytest --cov
+      - run: uv run --locked --extra model-tokens pytest tests/test_tokenization.py -v
       - run: uv build --no-sources
       - run: uv run --locked reposcrape --help

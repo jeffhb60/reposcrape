@@ -1,6 +1,6 @@
 # RepoScrape
 
-**v0.2.0** · MIT · Python 3.12+ (tested on 3.12) · No third-party runtime dependencies
+**v0.3.0** · MIT · Python 3.12+ (tested on 3.12) · No required third-party runtime dependencies
 
 RepoScrape is a local-first desktop tool, CLI, and Python library for turning a repository into portable context for LLMs, code reviews, and audits. It exports a directory tree and source files while applying safety exclusions and repository ignore rules.
 
@@ -19,14 +19,14 @@ Launch the GUI with `uv run reposcrape`, `uv run reposcrape-gui`, `uv run python
 
 ## Export context
 
-In the GUI, choose a repository root, output filename, and format. Select a fixed number of parts or an estimated token budget, optionally enable the manifest, and choose one of two export workflows:
+In the GUI, choose a repository root, output filename, and format. Select a fixed number of parts or an token budget, optionally enable the manifest, and choose one of two export workflows:
 
 - **Export Entire Repository** preserves the original full-export behavior. If you have an applied selection, the app asks before ignoring it.
 - **Browse and Select Files** indexes eligible candidates without loading all file contents. Search by path, filter by extension, and preview a file. Double-click a file or directory (or press Space) to toggle its selection. A directory can be fully selected, partially selected, or unselected; filtering does not change the selection. Use **Clear all** to start from a blank selection, then **Apply Selection** and **Export Selected Files**.
 
 The browser shows selected file count, bytes, an estimated content token count and estimated reduction. The estimate excludes formatting overhead and is based on metadata; safety checks and the final output planner can change actual results. Reopening the browser restores previously selected paths that are still eligible; newly discovered files are not automatically selected. Changing the root, output name, format or input size limit invalidates the applied selection. A selected export never silently falls back to the entire repository.
 
-You can cancel a running job. Review the resulting context and manifest before sharing.
+Set an optional total token limit to cap all output parts combined. Use **Save Profile** to save your applied selection and export settings, and **Load Profile** to reuse them. Select the repository and output destination before loading; the profile does not store either host path. You can cancel a running job. Review the resulting context and manifest before sharing.
 
 ### CLI
 
@@ -80,6 +80,63 @@ Omit both `include_files` and `include_dirs` (or pass `None` for both) for the e
 
 Existing calls using `parts=1` through `parts=50` still work. The API returns context filenames, not the optional manifest. Use `output_format="json"` to produce JSON instead of text. Call `cancel.set()` from another thread to request cooperative cancellation; the API raises `reposcrape.export_plan.ScrapeCancelled` before publication.
 
+## Saved context profiles
+
+Profiles are portable local JSON files ending in `.reposcrape-profile.json`. They contain only export settings: literal repository-relative file and directory selectors, format, part count, maximum input file size, token limits, tokenizer, overflow policy, and manifest preference. No source content, repository location, output destination, API keys, or credentials are required or stored. Filenames themselves can be sensitive, so review profiles before sharing them.
+
+Create a focused profile once, then reuse it for repeated reviews:
+
+```powershell
+uv run --locked reposcrape --save-profile .reposcrape/review.reposcrape-profile.json --include-dir src --include-file README.md --max-tokens 8000 --max-total-tokens 24000 --oversized split --manifest
+
+uv run --locked reposcrape --repo . --out ../review.txt --profile .reposcrape/review.reposcrape-profile.json
+```
+
+Saving a profile writes settings only; do not provide `--repo` or `--out` with `--save-profile`. Loading a profile supplies all export settings. For clarity and to avoid accidental scope expansion, individual settings cannot be combined with `--profile`; edit or save another profile instead. Use `--overwrite-profile` with `--save-profile` to explicitly replace an existing valid profile. Unknown schemas, invalid fields, linked files, and profiles exceeding 1 MiB are rejected.
+
+A profile created from GUI selection stores a snapshot of exact file IDs. A profile created with CLI directory selectors includes currently eligible descendants when exported. Loading such a profile in the GUI preserves the recursive selectors until you apply a new exact selection from the browser. Missing or newly excluded files are reported; a wholly ineligible selected scope fails closed. Full-repository profiles are supported explicitly. Profile files and the `.reposcrape` directory are excluded from exports, including full-repository exports.
+
+Python API:
+
+```python
+from reposcrape.profiles import ContextProfile, load_profile, save_profile
+from reposcrape.scraper import scrape_repo
+
+profile = ContextProfile(
+    include_dirs=("src",),
+    include_files=("README.md",),
+    max_tokens=8000,
+    max_total_tokens=24000,
+    manifest=True,
+)
+path = save_profile(".reposcrape/review.reposcrape-profile.json", profile)
+written = scrape_repo(".", "../review.txt", **load_profile(path).export_kwargs())
+```
+
+## Model-specific token counting
+
+The default `estimate` tokenizer remains dependency-free. For exact counts of serialized context text under a supported OpenAI encoding, install/use the optional locked extra:
+
+```powershell
+uv sync --locked --extra model-tokens --python 3.12
+uv run --locked --extra model-tokens reposcrape --repo . --out ../focused.json --format json --include-dir src --tokenizer model:gpt-4o --max-tokens 8000 --max-total-tokens 24000 --oversized split --manifest
+```
+
+For desktop model mode, launch with `uv run --locked --extra model-tokens reposcrape` and choose an appropriate tokenizer. Supported selector forms:
+
+| Tokenizer | Meaning |
+| --- | --- |
+| `estimate` | Default, ceil(serialized UTF-8 bytes / 4). |
+| `model:gpt-4o` | Resolve a model name using the installed tiktoken model mapping. |
+| `encoding:o200k_base` | Choose an explicit tiktoken encoding. |
+| `encoding:cl100k_base` | Choose a different explicit encoding. |
+
+The optional tiktoken backend may download public tokenizer vocabulary data on first use and cache it locally; install/warm it up before offline use. Repository contents are tokenized locally and are never submitted to an LLM or API. An unavailable backend or unrecognized model/encoding fails explicitly; it does not silently fall back to estimates. This supports tiktoken encodings, not arbitrary providers' private tokenizers.
+
+Model mode counts each complete, serialized output part (including headers, separators, JSON escaping and chunk metadata) using the selected encoding. It does not include API message framing, system prompts, conversation history or model response tokens. Final parts are re-counted before publication; the packer may conservatively reject difficult budgets rather than exceed them. Counting uses one serialized part at a time and enforces a 32 MiB per-part materialization cap in model mode; reduce the selection or use more parts for very large outputs. The default estimator continues streaming. Browser statistics remain inexpensive metadata estimates until an export runs.
+
+Use `--max-total-tokens N` (API: `max_total_tokens=N`) to cap the sum of all context parts. It works with either tokenizer and fixed-part or token-budget export. If a plan exceeds the cumulative limit, it fails before replacing any outputs; no selected source is silently truncated or removed to satisfy the total. Allow headroom for input framing and response tokens. The progress log and optional manifest report each part's serialized bytes and token count, the total, and tokenizer/encoding attribution. The manifest itself is not counted as context.
+
 ## Safety and ignore rules
 
 No network services or LLM API keys are required. RepoScrape skips symlinks, Windows junctions/reparse points, special files, version-control metadata, common build/cache folders, common credential filenames (including `.env` and `.env.*`), and likely secret-containing text. These safety exclusions cannot be overridden by negated ignore rules.
@@ -123,7 +180,7 @@ The optional `<stem>_manifest.json` has schema `reposcrape-manifest-v1`, the cur
 
 ### Estimated token budget
 
-The estimate is `ceil(UTF-8 bytes / 4)`, including serialized file blocks and headers. It is **not model-specific tokenization** and cannot guarantee a provider's actual context limit. Allow additional space for prompts, conversation history and output. Token-budget mode automatically chooses up to 50 parts. Choose an overflow policy with `--oversized` (Python API: `oversized=`):
+In default estimate mode, the estimate is `ceil(UTF-8 bytes / 4)`, including serialized file blocks and headers. It is **not model-specific tokenization** and cannot guarantee a provider's actual context limit. Allow additional space for prompts, conversation history and output. Token-budget mode automatically chooses up to 50 parts. Choose an overflow policy with `--oversized` (Python API: `oversized=`):
 
 | Policy | Behavior |
 |---|---|
@@ -131,7 +188,7 @@ The estimate is `ceil(UTF-8 bytes / 4)`, including serialized file blocks and he
 | `skip` | Exclude oversized formatted file blocks, prune their paths from the tree, and report the reason. |
 | `split` | Divide permitted UTF-8 text into explicitly numbered chunks, retaining all normalized source characters. |
 
-The input byte cap and secret checks always run first; none of these policies permits reading an oversized or sensitive input file. Skip/split use the conservative continuation-header capacity, including serialization overhead. An oversized tree, a budget too small for even a chunk, or a plan requiring more than 50 parts still fails before publication. The budget is **per part**, not a total request budget. Export fewer files if all parts together exceed your desired context.
+The input byte cap and secret checks always run first; none of these policies permits reading an oversized or sensitive input file. Skip/split use the continuation-header capacity, including serialization overhead; model mode measures serialized continuation candidates with the selected encoding. An oversized tree, a budget too small for even a chunk, or a plan requiring more than 50 parts still fails before publication. The `--max-tokens` budget is **per part**. Set `--max-total-tokens` for a separate cumulative limit.
 
 Text chunks use a `[RepoScrape chunk N/M]` line below the normal path separator. Text framing adds newlines as in the existing text format, so use JSON for exact reconstruction. JSON chunk records retain the original `path` and add integer `chunk` and `chunks` fields. Concatenate `content` in chunk order to reconstruct the normalized source. Manifest entries include the same chunk indices. Whole-file records retain their existing shape. Each part is independently parseable; the existing schema identifiers are unchanged.
 
@@ -140,6 +197,7 @@ Text chunks use a `[RepoScrape chunk N/M]` line below the normal path separator.
 ```bash
 uv sync --locked --python 3.12
 uv run --locked pytest --cov
+uv run --locked --extra model-tokens pytest tests/test_tokenization.py -v
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv lock --check
@@ -150,4 +208,4 @@ See [architecture and testing](docs/ARCHITECTURE.md), [changelog](CHANGELOG.md),
 
 ## Roadmap
 
-Phase 2 (v0.2.0) adds interactive selection, search, metadata indexing, safe previews, selected-only exports and token-budget overflow policies. Later phases may add saved profiles, model-specific tokenizers, incremental context and relevance recommendations. All export modes remain local; RepoScrape does not transmit content to an LLM or API.
+Phase 2 (v0.2.0) delivered interactive selection and focused exports. Phase 3 (v0.3.0) delivers saved context profiles, cumulative budgets and optional model-specific tokenization. Incremental exports, change detection and relevance recommendations remain future work. All export modes remain local; RepoScrape does not transmit content to an LLM or API.

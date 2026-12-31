@@ -9,12 +9,15 @@ from tkinter import ttk
 from reposcrape.file_reader import read_entry
 from reposcrape.output_writer import output_exclusion
 from reposcrape.selection import SelectionManager, build_index, filter_files
+from reposcrape.selection.scope import ExportSelection
 
 
 class SelectionBrowser(tk.Toplevel):
     """Inspect candidates and apply an immutable snapshot of selected file IDs."""
 
-    def __init__(self, parent, root, limit, output, *, on_apply, initial_paths=None):
+    def __init__(
+        self, parent, root, limit, output, *, on_apply, initial_paths=None, initial_dirs=None
+    ):
         super().__init__(parent)
         self.title("Repository file selection")
         self.geometry("1000x650")
@@ -30,7 +33,7 @@ class SelectionBrowser(tk.Toplevel):
         self.status = tk.StringVar(self, value="Scanning...")
         self.preview_id = 0
         self.on_apply = on_apply
-        self.initial_paths = None if initial_paths is None else frozenset(initial_paths)
+        self.initial_selection = ExportSelection.create(initial_paths, initial_dirs)
         self.scan_complete = False
         self.preview_active = False
         self.pending_preview = None
@@ -221,10 +224,10 @@ class SelectionBrowser(tk.Toplevel):
                 break
             if kind == "scan":
                 self.files = payload
-                self.manager = SelectionManager(payload, select_all=self.initial_paths is None)
-                if self.initial_paths is not None:
+                self.manager = SelectionManager(payload, select_all=self.initial_selection is None)
+                if self.initial_selection is not None:
                     for file in payload:
-                        if file.path in self.initial_paths:
+                        if self.initial_selection.matches(file.path):
                             self.manager.set_file(file.path, True)
                 self.scan_complete = True
                 self.extensions.configure(
