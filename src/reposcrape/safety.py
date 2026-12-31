@@ -57,6 +57,17 @@ SENSITIVE_SUFFIXES = (".pem", ".key", ".pfx", ".p12", ".keystore")
 _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
     re.compile(
+        r"(?i)\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?)://"
+        r"[^\s/:@]+:[^\s/@]+@"
+    ),
+    re.compile(r"(?i)\bbearer[ \t]+[A-Za-z0-9._~-]{20,}"),
+    re.compile(
+        r"(?i)[\"'](?:[\w.-]*[_-])?(?:api[_-]?key|access[_-]?token|"
+        r"auth[_-]?token|client[_-]?secret|password|passwd|"
+        r"secret[_-]?key|secret[_-]?access[_-]?key|token)"
+        r"[\"']\s*:\s*[\"']([^\"'\r\n]{6,})[\"']"
+    ),
+    re.compile(
         r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
         r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|"
         r"xox[baprs]-[A-Za-z0-9-]{15,})\b"

@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from reposcrape.safety import safe_regular_file
+from reposcrape.safety import DEFAULT_MAX_FILE_BYTES, safe_regular_file
 
 IGNORE_FILES = (".gitignore", ".dockerignore", ".repoignore")
 
@@ -107,9 +107,15 @@ class IgnoreMatcher:
         if not safe_regular_file(self.root, path):
             raise ValueError(f"Unsafe ignore file: {path.relative_to(self.root).as_posix()}")
         try:
+            with path.open("rb") as stream:
+                raw = stream.read(DEFAULT_MAX_FILE_BYTES + 1)
+            if len(raw) > DEFAULT_MAX_FILE_BYTES:
+                raise ValueError(
+                    f"Ignore file exceeds 1 MiB: {path.relative_to(self.root).as_posix()}"
+                )
             return [
                 rule
-                for line in path.read_text(encoding="utf-8").splitlines()
+                for line in raw.decode("utf-8-sig").splitlines()
                 if (rule := _compile_rule(line)) is not None
             ]
         except (OSError, UnicodeError) as exc:

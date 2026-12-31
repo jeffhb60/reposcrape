@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- Headless argparse CLI, configurable input file byte limit, and safe default exclusions.
+- Estimated-token splitting, metadata-only manifest, structured JSON exports,
+  and cooperative cancellation in the desktop GUI and Python API.
+- Python 3.12 Windows/Linux CI with tests, lint, formatting, and packaging checks.
+
+### Fixed
+- Skip symlinks, junctions, outside-root paths and unsafe file types. Screen
+  likely secrets and sensitive paths before export.
+- Prevent output self-inclusion and reject overwriting arbitrary existing files.
+- Support nested Git-style ignore rules, character classes and escaping with
+  documented precedence and compatibility boundaries.
+- Use a shared discovery inventory, bounded per-file reads, disk spooling and
+  staged output publication rather than retaining the entire repository in memory.
+- Repair standalone launcher and align supported Python version to 3.12+.
+
+### Changed
+- Keep the original plain-text contracts and full-export API; use formatted UTF-8
+  byte sizes to balance parts. Token counts are estimates, not exact model counts.
+- Move architecture/test details into developer documentation.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added
@@ -20,5 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Test suite (`tests/`)**: 27 unit and locked regression contract tests (`test_regression.py`) with shared fixtures (`sample_repo`, `empty_repo`, `windows_style_repo`).
 - **Documentation & repo hygiene**: Detailed `README.md` with Mermaid architecture and threading diagrams, example `.repoignore`, `.gitignore`, and MIT `LICENSE`.
 
-[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.1
 [0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0

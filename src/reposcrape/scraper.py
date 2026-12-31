@@ -14,6 +14,7 @@ from reposcrape.export_plan import (
     check_cancel,
     fixed_groups,
     spool_entry,
+    write_json_part,
     write_manifest,
     write_text_part,
 )
@@ -33,6 +34,7 @@ def scrape_repo(
     max_tokens: int | None = None,
     manifest: bool = False,
     cancel_event: Event | None = None,
+    output_format: str = "text",
 ) -> list[str]:
     """Export local repository context using a bounded per-file read and disk spool."""
 
@@ -51,6 +53,14 @@ def scrape_repo(
         raise ValueError("Repository root is not a valid directory")
     if not str(output_name).strip():
         raise ValueError("Output filename is required")
+    if output_format not in {"text", "json"}:
+        raise ValueError("output_format must be text or json")
+    if output_format == "json":
+        output_name = Path(output_name)
+        if not output_name.suffix:
+            output_name = output_name.with_suffix(".json")
+        elif output_name.suffix.lower() != ".json":
+            raise ValueError("JSON output requires a .json filename")
     check_cancel(cancel_event)
     log("Loading ignore rules...")
     matcher = IgnoreMatcher(root)
@@ -79,7 +89,7 @@ def scrape_repo(
                 entries.append((path, True))
                 continue
             relative = "/" + path.relative_to(root).as_posix()
-            item, status = spool_entry(root, path, spool, len(files), max_file_bytes)
+            item, status = spool_entry(root, path, spool, len(files), max_file_bytes, output_format)
             if item is None:
                 skipped(relative, status)
                 continue
@@ -91,7 +101,7 @@ def scrape_repo(
         check_cancel(cancel_event)
         structure = render_structure(root, entries)
         if max_tokens is not None:
-            groups = budget_groups(files, structure, max_tokens)
+            groups = budget_groups(files, structure, max_tokens, output_format)
         else:
             groups = fixed_groups(files, parts)
         targets = output_paths(output_name, len(groups))
@@ -110,7 +120,7 @@ def scrape_repo(
                 (
                     target,
                     partial(
-                        _write_part,
+                        _write_part if output_format == "text" else write_json_part,
                         structure=structure,
                         group=group,
                         number=number,

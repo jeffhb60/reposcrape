@@ -7,7 +7,7 @@ source = ["src/reposcrape"]
 
 [project]
 name = "reposcrape"
-version = "0.1.0"
+version = "0.1.1"
 description = "Zero-dependency Python GUI tool to scrape a repository into evenly-split text files."
 readme = "README.md"
 requires-python = ">=3.12"

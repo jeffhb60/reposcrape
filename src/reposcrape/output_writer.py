@@ -119,11 +119,31 @@ def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
     )
 
     def excluded(path: Path) -> bool:
-        return path.parent.resolve() == parent and (
+        if path.parent.resolve() != parent:
+            return False
+        if (
             os.path.normcase(path.name) == os.path.normcase(base.name)
             or pattern.fullmatch(path.name) is not None
             or os.path.normcase(path.name) == os.path.normcase(manifest_path(base).name)
-        )
+        ):
+            return True
+        # Recognize previous exports after switching between TXT and JSON, without
+        # excluding ordinary source files sharing the same stem.
+        if (
+            path.suffix.lower() in {".txt", ".json"}
+            and re.fullmatch(
+                re.escape(base.stem) + r"(?:_part[0-9]+)?",
+                path.stem,
+                re.IGNORECASE if os.name == "nt" else 0,
+            )
+            and path.is_file()
+        ):
+            try:
+                validate_output(path)
+            except (OSError, ValueError):
+                return False
+            return True
+        return False
 
     return excluded
 
@@ -145,7 +165,12 @@ def validate_output(target: Path) -> None:
             or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
             for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
         )
-        valid = valid or prefix.startswith(b'{\n  "schema": "reposcrape-manifest-v1",')
+        valid = valid or prefix.startswith(
+            (
+                b'{\n  "schema": "reposcrape-manifest-v1",',
+                b'{"schema":"reposcrape-context-v1",',
+            )
+        )
         if not valid:
             raise ValueError(f"Refusing to overwrite non-export file: {target.name}")
 

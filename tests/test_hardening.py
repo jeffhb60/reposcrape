@@ -130,3 +130,13 @@ def test_cli_without_tkinter(tmp_path: Path) -> None:
     assert "/file.py" in output.read_text(encoding="utf-8")
     assert str(output) in result.stdout
     assert "Collected 1 file(s)" in result.stderr
+
+
+def test_inline_json_credentials_and_oversized_ignore_file(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text('{"pass' + 'word":"fake-123456"}')
+    target = tmp_path / "dump.txt"
+    scrape_repo(tmp_path, target)
+    assert "fake-123456" not in target.read_text(encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("#" * (1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="Ignore file exceeds"):
+        scrape_repo(tmp_path, target)

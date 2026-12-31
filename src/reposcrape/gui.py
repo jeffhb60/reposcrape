@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from reposcrape import __version__
@@ -26,6 +27,7 @@ class RepoScrapeGUI:
         self.max_bytes_var = tk.StringVar(value=str(DEFAULT_MAX_FILE_BYTES))
         self.token_var = tk.StringVar()
         self.manifest_var = tk.BooleanVar(value=False)
+        self.format_var = tk.StringVar(value="text")
         self.status_var = tk.StringVar(value="Ready")
         self.events: queue.SimpleQueue[tuple[str, object]] = queue.SimpleQueue()
         self.cancel_event = threading.Event()
@@ -67,6 +69,11 @@ class RepoScrapeGUI:
         ttk.Checkbutton(frame, text="Write JSON manifest", variable=self.manifest_var).grid(
             row=5, column=1, sticky=tk.W, padx=6, pady=4
         )
+        choice = ttk.Combobox(
+            frame, values=("text", "json"), textvariable=self.format_var, state="readonly", width=8
+        )
+        choice.grid(row=5, column=2, sticky=tk.W)
+        choice.bind("<<ComboboxSelected>>", self._change_format)
         self.run_button = ttk.Button(frame, text="Scrape Repository", command=self._start_scrape)
         self.run_button.grid(row=6, column=0, columnspan=2, sticky=tk.EW, pady=8)
         self.cancel_button = ttk.Button(
@@ -83,11 +90,18 @@ class RepoScrapeGUI:
         if selected := filedialog.askdirectory(title="Select Repository Root"):
             self.repo_var.set(selected)
 
+    def _change_format(self, _event: object) -> None:
+        name = self.output_var.get().strip()
+        if name:
+            self.output_var.set(
+                str(Path(name).with_suffix(".json" if self.format_var.get() == "json" else ".txt"))
+            )
+
     def _browse_output(self) -> None:
         if selected := filedialog.asksaveasfilename(
             title="Save Output As",
-            defaultextension=".txt",
-            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+            defaultextension=".json" if self.format_var.get() == "json" else ".txt",
+            filetypes=[("JSON files", "*.json"), ("Text files", "*.txt"), ("All files", "*.*")],
         ):
             self.output_var.set(selected)
 
@@ -125,10 +139,20 @@ class RepoScrapeGUI:
         self.status_var.set("Scraping...")
         threading.Thread(
             target=self._run_worker,
-            args=(repo, output, parts, max_bytes, max_tokens, self.manifest_var.get()),
+            args=(
+                repo,
+                output,
+                parts,
+                max_bytes,
+                max_tokens,
+                self.manifest_var.get(),
+                self.format_var.get(),
+            ),
         ).start()
 
-    def _run_worker(self, repo, output, parts, max_bytes, max_tokens, manifest) -> None:
+    def _run_worker(
+        self, repo, output, parts, max_bytes, max_tokens, manifest, output_format
+    ) -> None:
         try:
             written = scrape_repo(
                 repo,
@@ -138,6 +162,7 @@ class RepoScrapeGUI:
                 max_file_bytes=max_bytes,
                 max_tokens=max_tokens,
                 manifest=manifest,
+                output_format=output_format,
                 cancel_event=self.cancel_event,
             )
         except ScrapeCancelled:

@@ -37,6 +37,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--manifest", action="store_true", help="Write a metadata-only JSON manifest"
     )
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
+    parser.add_argument("--format", choices=["text", "json"], default="text")
     options = parser.parse_args(args)
     try:
         for path in scrape_repo(
@@ -47,6 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_file_bytes=options.max_file_bytes,
             max_tokens=options.max_tokens,
             manifest=options.manifest,
+            output_format=options.format,
         ):
             print(path)
     except KeyboardInterrupt:

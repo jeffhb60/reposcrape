@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -37,7 +37,12 @@ class SpoolEntry:
 
 
 def spool_entry(
-    root: Path, path: Path, directory: Path, index: int, max_file_bytes: int
+    root: Path,
+    path: Path,
+    directory: Path,
+    index: int,
+    max_file_bytes: int,
+    output_format: str = "text",
 ) -> tuple[SpoolEntry | None, str]:
     """Read one bounded file; store only permitted, formatted text on disk."""
     content, status = read_entry(root, path, max_file_bytes)
@@ -45,7 +50,14 @@ def spool_entry(
         return None, status
     relative = "/" + path.relative_to(root).as_posix()
     spool_path = directory / f"{index}.block"
-    block = format_file_block(relative, content).encode("utf-8")
+    if output_format == "json":
+        block = json.dumps(
+            {"path": relative, "content": content, "status": status},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    else:
+        block = format_file_block(relative, content).encode("utf-8")
     spool_path.write_bytes(block)
     return SpoolEntry(relative, spool_path, len(block), status), status
 
@@ -84,26 +96,32 @@ def budget_groups(
     entries: Sequence[SpoolEntry],
     structure: str,
     max_tokens: int,
+    output_format: str = "text",
 ) -> list[list[SpoolEntry]]:
     """Partition by formatted UTF-8 bytes, including headers; never split a file."""
     limit = max_tokens * BYTES_PER_ESTIMATED_TOKEN
     # 50 is the supported maximum; reserve its header width for all continuations.
-    first_size = len(_part1_header(structure).encode("utf-8"))
-    other_size = len(_continued_header(50, 50).encode("utf-8"))
+    if output_format == "json":
+        first_size = len(json_header(structure, 1, 50).encode("utf-8")) + 3
+        other_size = len(json_header(structure, 50, 50).encode("utf-8")) + 3
+    else:
+        first_size = len(_part1_header(structure).encode("utf-8"))
+        other_size = len(_continued_header(50, 50).encode("utf-8"))
     if first_size > limit:
         raise ValueError("Repository structure exceeds the estimated token budget")
     groups: list[list[SpoolEntry]] = [[]]
     used = first_size
     for entry in entries:
-        if used + entry.block_bytes > limit:
-            if entry.block_bytes + other_size > limit:
+        size = entry.block_bytes + (1 if output_format == "json" else 0)
+        if used + size > limit:
+            if size + other_size > limit:
                 raise ValueError(f"File exceeds the estimated token budget: {entry.path}")
             if len(groups) >= 50:
                 raise ValueError("Estimated token budget requires more than 50 parts")
             groups.append([])
             used = other_size
         groups[-1].append(entry)
-        used += entry.block_bytes
+        used += size
     return groups
 
 
@@ -124,6 +142,34 @@ def write_text_part(
                 stream.write(chunk)
 
 
+def json_header(structure: str, number: int, total: int) -> str:
+    metadata = {"schema": "reposcrape-context-v1", "part": number, "parts": total}
+    if number == 1:
+        metadata["structure"] = structure
+    return json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))[:-1] + ',"files":['
+
+
+def write_json_part(
+    stream: TextIO,
+    structure: str,
+    group: Sequence[SpoolEntry],
+    number: int,
+    total: int,
+    cancel: Event | None,
+) -> None:
+    """Each part is valid, independently parseable JSON."""
+    stream.write(json_header(structure, number, total))
+    for i, entry in enumerate(group):
+        check_cancel(cancel)
+        if i:
+            stream.write(",")
+        with entry.spool.open(encoding="utf-8", newline="") as source:
+            while chunk := source.read(65536):
+                check_cancel(cancel)
+                stream.write(chunk)
+    stream.write("]}\n")
+
+
 def write_manifest(stream: TextIO, records: list[dict], targets: Sequence[Path]) -> None:
     """Write metadata only; no source contents or absolute paths."""
     json.dump(
@@ -138,6 +184,3 @@ def write_manifest(stream: TextIO, records: list[dict], targets: Sequence[Path])
         ensure_ascii=False,
     )
     stream.write("\n")
-
-
-Writer = Callable[[TextIO], None]
