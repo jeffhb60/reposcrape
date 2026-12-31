@@ -53,6 +53,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     profiles.add_argument("--profile", help="Load a saved .reposcrape-profile.json")
     profiles.add_argument("--save-profile", help="Save settings only; no context export")
     parser.add_argument("--overwrite-profile", action="store_true", help="Replace a valid profile")
+    parser.add_argument("--since", help="Export changes since a saved .reposcrape-snapshot.json")
+    parser.add_argument("--snapshot", help="Write a new immutable export baseline after success")
     options = parser.parse_args(args)
     explicit = {
         key: value
@@ -75,8 +77,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.profile and explicit:
         parser.error("--profile supplies export settings; do not combine with individual settings")
     if options.save_profile:
-        if options.repo or options.out:
-            parser.error("--save-profile saves settings only; omit --repo and --out")
+        if options.repo or options.out or options.since or options.snapshot:
+            parser.error(
+                "--save-profile saves settings only; omit --repo, --out, --since and --snapshot"
+            )
     elif not options.repo or not options.out:
         parser.error("--repo and --out are required for export")
     try:
@@ -88,6 +92,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             options.repo,
             options.out,
             progress=lambda msg: print(msg, file=sys.stderr),
+            since=options.since,
+            snapshot=options.snapshot,
             **profile.export_kwargs(),
         ):
             print(path)

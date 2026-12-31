@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -75,12 +76,23 @@ def split_files(
     return buckets
 
 
-def _part1_header(structure: str) -> str:
+def _part1_header(structure: str, delta: dict | None = None) -> str:
+    delta_header = ""
+    if delta is not None:
+        delta_header = (
+            "CONTEXT DELTA\n"
+            "Replace or add file blocks by path (assemble all chunks); preserve unchanged "
+            "files and discard paths listed as removed or unavailable. "
+            "Removed means not discovered, not necessarily deleted on disk.\n"
+            + json.dumps(delta, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n"
+        )
     return (
         f"REPOSITORY STRUCTURE\n"
         f"{_SECTION_RULE}\n\n"
         f"{structure}\n\n"
         f"{_SECTION_RULE}\n\n"
+        f"{delta_header}"
         f"FILE CONTENTS\n"
         f"{_SECTION_RULE}\n\n"
     )
@@ -104,6 +116,8 @@ def normalize_output_path(output_name: str | Path, output_format: str = "text") 
         out_path = out_path.with_suffix(".json" if output_format == "json" else ".txt")
     elif output_format == "json" and out_path.suffix.lower() != ".json":
         raise ValueError("JSON output requires a .json filename")
+    if out_path.name.casefold().endswith((".reposcrape-snapshot.json", ".reposcrape-profile.json")):
+        raise ValueError("Context output cannot use a reserved metadata filename")
     return out_path
 
 
@@ -215,6 +229,8 @@ def write_output(
 def stage_outputs(
     outputs: list[tuple[Path, Callable[[TextIO], None]]],
     check_cancel: Callable[[], None] = lambda: None,
+    *,
+    create_only: frozenset[Path] = frozenset(),
 ) -> None:
     """Stage every output before publishing; cancellation leaves existing outputs intact.
 
@@ -224,10 +240,18 @@ def stage_outputs(
     staged: list[tuple[Path, Path]] = []
     if len({target.resolve() for target, _ in outputs}) != len(outputs):
         raise ValueError("Output destinations collide")
+
+    def validate(target: Path) -> None:
+        if target in create_only:
+            if os.path.lexists(target):
+                raise ValueError(f"Snapshot already exists: {target.name}")
+        else:
+            validate_output(target)
+
     try:
         for target, writer in outputs:
             check_cancel()
-            validate_output(target)
+            validate(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False
@@ -236,11 +260,16 @@ def stage_outputs(
                 staged.append((temp_path, target))
                 writer(stream)
         for _, target in staged:
-            validate_output(target)
+            validate(target)
         check_cancel()
         # Once publication starts, finish it rather than interrupting between parts.
         for temp_path, target in staged:
-            os.replace(temp_path, target)
+            if target in create_only:
+                # Atomic no-clobber publication, even if another writer creates it
+                # after validation. The snapshot is published after context parts.
+                os.link(temp_path, target)
+            else:
+                os.replace(temp_path, target)
     finally:
         for temp_path, _ in staged:
             temp_path.unlink(missing_ok=True)

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Added
+- Immutable, versioned metadata-only context snapshots across the GUI, CLI
+  and Python API (`--snapshot`), with repository and selection binding.
+- Incremental exports (`--since`) using normalized content hashes, with changed
+  file blocks, unchanged counts, missing/unavailable paths and optional successors.
+- Delta metadata in text/JSON context and manifests, covered by per-part and
+  cumulative token budgets. No-change and removal-only deltas are supported.
+- Regression tests for chained baselines, no-clobber publication, secret/ignore
+  revalidation, changed output destinations, and both token counting modes.
+
+### Changed
+- Exclude snapshot metadata and previous output families recorded in a baseline
+  from context collection; unchanged source is not spooled or emitted.
+- Publish new snapshots only after context and optional manifest are published.
+
 ## [0.3.0]
 
 ### Added
