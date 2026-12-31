@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,14 +13,21 @@ from reposcrape.export_plan import (
     budget_groups,
     check_cancel,
     fixed_groups,
-    spool_entry,
+    spool_entries,
     write_json_part,
     write_manifest,
     write_text_part,
 )
 from reposcrape.ignore_loader import IgnoreMatcher
-from reposcrape.output_writer import manifest_path, output_exclusion, output_paths, stage_outputs
+from reposcrape.output_writer import (
+    manifest_path,
+    normalize_output_path,
+    output_exclusion,
+    output_paths,
+    stage_outputs,
+)
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
+from reposcrape.selection.scope import ExportSelection
 from reposcrape.structure_builder import render_structure
 
 
@@ -35,6 +42,9 @@ def scrape_repo(
     manifest: bool = False,
     cancel_event: Event | None = None,
     output_format: str = "text",
+    include_files: Iterable[str] | None = None,
+    include_dirs: Iterable[str] | None = None,
+    oversized: str = "error",
 ) -> list[str]:
     """Export local repository context using a bounded per-file read and disk spool."""
 
@@ -53,14 +63,14 @@ def scrape_repo(
         raise ValueError("Repository root is not a valid directory")
     if not str(output_name).strip():
         raise ValueError("Output filename is required")
-    if output_format not in {"text", "json"}:
-        raise ValueError("output_format must be text or json")
-    if output_format == "json":
-        output_name = Path(output_name)
-        if not output_name.suffix:
-            output_name = output_name.with_suffix(".json")
-        elif output_name.suffix.lower() != ".json":
-            raise ValueError("JSON output requires a .json filename")
+    output_name = normalize_output_path(output_name, output_format)
+    if oversized not in {"error", "skip", "split"}:
+        raise ValueError("oversized must be error, skip or split")
+    if max_tokens is None and oversized != "error":
+        raise ValueError("oversized skip or split requires max_tokens")
+    selection = ExportSelection.create(include_files, include_dirs)
+    observed: set[str] = set()
+    admitted_dirs: set[Path] = set()
     check_cancel(cancel_event)
     log("Loading ignore rules...")
     matcher = IgnoreMatcher(root)
@@ -71,6 +81,8 @@ def scrape_repo(
 
     def skipped(path: str, reason: str) -> None:
         check_cancel(cancel_event)
+        if selection is not None and (path in selection.files or path in selection.directories):
+            observed.add(path)
         records.append({"path": path, "status": "skipped", "reason": reason})
         log(f"Skipped {path}: {reason}")
 
@@ -89,15 +101,46 @@ def scrape_repo(
                 entries.append((path, True))
                 continue
             relative = "/" + path.relative_to(root).as_posix()
-            item, status = spool_entry(root, path, spool, len(files), max_file_bytes, output_format)
-            if item is None:
+            if selection is not None:
+                matched = selection.matches(relative)
+                if not matched:
+                    skipped(relative, "not_selected")
+                    continue
+                observed.update(matched)
+            items, status = spool_entries(
+                root,
+                path,
+                spool,
+                len(files),
+                max_file_bytes,
+                output_format,
+                max_tokens=max_tokens,
+                oversized=oversized,
+                cancel=cancel_event,
+            )
+            if not items:
                 skipped(relative, status)
                 continue
             entries.append((path, False))
-            files.append(item)
+            files.extend(items)
+            if selection is not None or oversized == "skip":
+                admitted_dirs.update(
+                    parent for parent in path.parents if parent.is_relative_to(root)
+                )
+            if len(items) > 1:
+                log(f"Split {relative} into {len(items)} chunks.")
             if status != "included":
                 log(f"Placeholder {relative}: {status}")
-        log(f"Collected {len(files)} file(s).")
+        if selection is not None:
+            for missing in sorted((selection.files | selection.directories) - observed):
+                skipped(missing, "not_found_or_excluded")
+            if not files:
+                raise ValueError("No selected files are eligible for export")
+        if selection is not None or oversized == "skip":
+            entries = [
+                (path, is_dir) for path, is_dir in entries if not is_dir or path in admitted_dirs
+            ]
+        log(f"Collected {sum(not is_dir for _, is_dir in entries)} file(s).")
         check_cancel(cancel_event)
         structure = render_structure(root, entries)
         if max_tokens is not None:
@@ -108,14 +151,15 @@ def scrape_repo(
         outputs = []
         for number, (target, group) in enumerate(zip(targets, groups, strict=True), start=1):
             for item in group:
-                records.append(
-                    {
-                        "path": item.path,
-                        "status": item.status,
-                        "part": number,
-                        "formatted_bytes": item.block_bytes,
-                    }
-                )
+                record = {
+                    "path": item.path,
+                    "status": item.status,
+                    "part": number,
+                    "formatted_bytes": item.block_bytes,
+                }
+                if item.chunk is not None:
+                    record.update(chunk=item.chunk, chunks=item.chunks)
+                records.append(record)
             outputs.append(
                 (
                     target,

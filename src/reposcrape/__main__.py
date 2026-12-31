@@ -38,6 +38,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
     parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument(
+        "--include-file", action="append", help="Exact repo-relative file; repeatable"
+    )
+    parser.add_argument("--include-dir", action="append", help="Repo-relative subtree; repeatable")
+    parser.add_argument(
+        "--oversized",
+        choices=["error", "skip", "split"],
+        default="error",
+        help="Policy for files exceeding a token budget (default: error)",
+    )
     options = parser.parse_args(args)
     try:
         for path in scrape_repo(
@@ -49,6 +59,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_tokens=options.max_tokens,
             manifest=options.manifest,
             output_format=options.format,
+            include_files=options.include_file,
+            include_dirs=options.include_dir,
+            oversized=options.oversized,
         ):
             print(path)
     except KeyboardInterrupt:

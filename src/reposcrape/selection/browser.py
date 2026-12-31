@@ -1,4 +1,4 @@
-"""Interactive metadata browser, independent of the export controls."""
+"""Interactive metadata browser with explicit selection application."""
 
 import queue
 import threading
@@ -12,11 +12,11 @@ from reposcrape.selection import SelectionManager, build_index, filter_files
 
 
 class SelectionBrowser(tk.Toplevel):
-    """Inspect candidates without changing the full-repository export."""
+    """Inspect candidates and apply an immutable snapshot of selected file IDs."""
 
-    def __init__(self, parent, root, limit, output):
+    def __init__(self, parent, root, limit, output, *, on_apply, initial_paths=None):
         super().__init__(parent)
-        self.title("Repository selection — preview only")
+        self.title("Repository file selection")
         self.geometry("1000x650")
         self.root_path = Path(root).expanduser().resolve()
         self.limit = limit
@@ -29,6 +29,11 @@ class SelectionBrowser(tk.Toplevel):
         self.extension = tk.StringVar(self, value="All")
         self.status = tk.StringVar(self, value="Scanning...")
         self.preview_id = 0
+        self.on_apply = on_apply
+        self.initial_paths = None if initial_paths is None else frozenset(initial_paths)
+        self.scan_complete = False
+        self.preview_active = False
+        self.pending_preview = None
         self.protocol("WM_DELETE_WINDOW", self.close)
         bar = ttk.Frame(self, padding=8)
         bar.pack(fill=tk.X)
@@ -63,10 +68,17 @@ class SelectionBrowser(tk.Toplevel):
         ttk.Label(
             self,
             text="Double-click or Space to toggle. Filters preserve selection. "
-            "Export still includes the entire repository.",
+            "Apply the selection to enable selected-file export.",
             padding=8,
         ).pack(fill=tk.X)
         ttk.Label(self, textvariable=self.status, padding=8).pack(fill=tk.X)
+        buttons = ttk.Frame(self, padding=8)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=self.close).pack(side=tk.RIGHT)
+        self.apply_button = ttk.Button(
+            buttons, text="Apply Selection", state=tk.DISABLED, command=self.apply
+        )
+        self.apply_button.pack(side=tk.RIGHT, padx=6)
         self.query.trace_add("write", lambda *_: self.render())
         self.extension.trace_add("write", lambda *_: self.render())
         threading.Thread(target=self.scan, daemon=True).start()
@@ -89,6 +101,8 @@ class SelectionBrowser(tk.Toplevel):
             self.events.put(("error", str(exc)))
 
     def render(self):
+        if not self.scan_complete:
+            return
         opened = {item for item in self.walk() if self.tree.item(item, "open")}
         self.tree.delete(*self.tree.get_children())
         ext = self.extension.get()
@@ -119,6 +133,7 @@ class SelectionBrowser(tk.Toplevel):
                 parent, "end", iid=file.path, text=f"{mark} {parts[-1]}", values=(file.size_bytes,)
             )
         stats = self.manager.stats()
+        self.apply_button.configure(state=tk.NORMAL if stats.selected_files else tk.DISABLED)
         self.status.set(
             f"{stats.selected_files:,}/{stats.total_files:,} files | "
             f"{stats.selected_bytes:,} bytes | ~{stats.estimated_tokens:,} tokens | "
@@ -157,6 +172,7 @@ class SelectionBrowser(tk.Toplevel):
 
     def request_preview(self, _event):
         self.preview_id += 1
+        self.pending_preview = None
         selection = self.tree.selection()
         self.show_preview("")
         if not selection or "directory" in self.tree.item(selection[0], "tags"):
@@ -164,6 +180,17 @@ class SelectionBrowser(tk.Toplevel):
         item = selection[0]
         generation = self.preview_id
         self.show_preview("Loading...")
+        self.pending_preview = (item, generation)
+        self.start_preview()
+
+    def start_preview(self):
+        # At most one re-index/read worker per browser; newer requests replace
+        # queued requests, and stale results never replace the current preview.
+        if self.preview_active or self.pending_preview is None:
+            return
+        item, generation = self.pending_preview
+        self.pending_preview = None
+        self.preview_active = True
         threading.Thread(target=self.read_preview, args=(item, generation), daemon=True).start()
 
     def read_preview(self, item, generation):
@@ -194,18 +221,31 @@ class SelectionBrowser(tk.Toplevel):
                 break
             if kind == "scan":
                 self.files = payload
-                self.manager = SelectionManager(payload)
+                self.manager = SelectionManager(payload, select_all=self.initial_paths is None)
+                if self.initial_paths is not None:
+                    for file in payload:
+                        if file.path in self.initial_paths:
+                            self.manager.set_file(file.path, True)
+                self.scan_complete = True
                 self.extensions.configure(
                     values=("All", *sorted({f.extension or "(none)" for f in payload}))
                 )
                 self.render()
             elif kind == "preview":
+                self.preview_active = False
                 generation, text = payload
                 if generation == self.preview_id:
                     self.show_preview(text)
+                self.start_preview()
             else:
                 self.status.set(payload)
         self.after(75, self.poll)
+
+    def apply(self):
+        paths = self.manager.selected_paths
+        if self.scan_complete and paths:
+            self.on_apply(paths)
+            self.close()
 
     def close(self):
         self.stop.set()

@@ -95,15 +95,20 @@ def _continued_header(part_num: int, total_parts: int) -> str:
     )
 
 
-def _normalize_output_path(output_name: str | Path) -> Path:
+def normalize_output_path(output_name: str | Path, output_format: str = "text") -> Path:
+    """Resolve the extension consistently for browsing, exclusions and writing."""
     out_path = Path(output_name).expanduser()
+    if output_format not in {"text", "json"}:
+        raise ValueError("output_format must be text or json")
     if not out_path.suffix:
-        out_path = out_path.with_suffix(".txt")
+        out_path = out_path.with_suffix(".json" if output_format == "json" else ".txt")
+    elif output_format == "json" and out_path.suffix.lower() != ".json":
+        raise ValueError("JSON output requires a .json filename")
     return out_path
 
 
 def output_paths(output_name: str | Path, parts: int) -> list[Path]:
-    base = _normalize_output_path(output_name)
+    base = normalize_output_path(output_name)
     if parts == 1:
         return [base]
     return [base.with_name(f"{base.stem}_part{idx}{base.suffix}") for idx in range(1, parts + 1)]
@@ -111,7 +116,7 @@ def output_paths(output_name: str | Path, parts: int) -> list[Path]:
 
 def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
     """Exclude the base output and all its prior numbered parts."""
-    base = _normalize_output_path(output_name).absolute()
+    base = normalize_output_path(output_name).absolute()
     parent = base.parent.resolve()
     pattern = re.compile(
         re.escape(base.stem) + r"_part[0-9]+" + re.escape(base.suffix),
@@ -149,7 +154,7 @@ def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
 
 
 def manifest_path(output_name: str | Path) -> Path:
-    base = _normalize_output_path(output_name)
+    base = normalize_output_path(output_name)
     return base.with_name(f"{base.stem}_manifest.json")
 
 
