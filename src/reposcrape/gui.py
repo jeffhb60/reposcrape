@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from reposcrape import __version__
 from reposcrape.export_plan import ScrapeCancelled
 from reposcrape.output_writer import normalize_output_path
+from reposcrape.profiles import PROFILE_SUFFIX, ContextProfile, load_profile, save_profile
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
 from reposcrape.scraper import scrape_repo
 from reposcrape.selection.browser import SelectionBrowser
@@ -22,18 +23,21 @@ class RepoScrapeGUI:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title(f"RepoScrape v{__version__}")
-        root.minsize(760, 600)
+        root.minsize(820, 690)
         self.repo_var = tk.StringVar()
         self.output_var = tk.StringVar(value="repo_scrape.txt")
         self.parts_var = tk.StringVar(value="1")
         self.max_bytes_var = tk.StringVar(value=str(DEFAULT_MAX_FILE_BYTES))
         self.token_var = tk.StringVar()
+        self.total_token_var = tk.StringVar()
+        self.tokenizer_var = tk.StringVar(value="estimate")
         self.manifest_var = tk.BooleanVar(value=False)
         self.format_var = tk.StringVar(value="text")
         self.status_var = tk.StringVar(value="Ready")
         self.oversized_var = tk.StringVar(value="error")
         self.selection_var = tk.StringVar(value="No file selection applied")
         self.selected_paths: tuple[str, ...] | None = None
+        self.selected_dirs: tuple[str, ...] | None = None
         self.events: queue.SimpleQueue[tuple[str, object]] = queue.SimpleQueue()
         self.cancel_event = threading.Event()
         self.running = False
@@ -48,7 +52,7 @@ class RepoScrapeGUI:
         frame = ttk.Frame(self.root, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(9, weight=1)
+        frame.rowconfigure(12, weight=1)
 
         for row, label, variable, action, button_text in (
             (0, "Repository Root:", self.repo_var, self._browse_repo, "Browse..."),
@@ -68,7 +72,7 @@ class RepoScrapeGUI:
         ttk.Entry(frame, textvariable=self.max_bytes_var, width=16).grid(
             row=3, column=1, sticky=tk.W, padx=6
         )
-        ttk.Label(frame, text="Estimated tokens / part:").grid(row=4, column=0, sticky=tk.W, pady=4)
+        ttk.Label(frame, text="Token budget / part:").grid(row=4, column=0, sticky=tk.W, pady=4)
         ttk.Entry(frame, textvariable=self.token_var, width=16).grid(
             row=4, column=1, sticky=tk.W, padx=6
         )
@@ -89,48 +93,72 @@ class RepoScrapeGUI:
             state="readonly",
             width=10,
         ).grid(row=6, column=1, sticky=tk.W, padx=6)
+        ttk.Label(frame, text="Total token limit:").grid(row=7, column=0, sticky=tk.W, pady=4)
+        ttk.Entry(frame, textvariable=self.total_token_var, width=16).grid(
+            row=7, column=1, sticky=tk.W, padx=6
+        )
+        ttk.Label(frame, text="Optional; across all parts").grid(row=7, column=2, sticky=tk.W)
+        ttk.Label(frame, text="Tokenizer:").grid(row=8, column=0, sticky=tk.W, pady=4)
+        ttk.Combobox(
+            frame,
+            textvariable=self.tokenizer_var,
+            values=("estimate", "model:gpt-4o", "encoding:o200k_base", "encoding:cl100k_base"),
+            width=27,
+        ).grid(row=8, column=1, sticky=tk.W, padx=6)
+        ttk.Label(frame, text="Model mode requires tiktoken").grid(row=8, column=2, sticky=tk.W)
+        self.load_button = ttk.Button(frame, text="Load Profile...", command=self._load_profile)
+        self.load_button.grid(row=9, column=0, sticky=tk.EW, pady=4)
+        self.save_button = ttk.Button(frame, text="Save Profile...", command=self._save_profile)
+        self.save_button.grid(row=9, column=1, sticky=tk.W, padx=6, pady=4)
         self.selection_button = ttk.Button(
             frame, text="Browse and Select Files", command=self._open_selection
         )
-        self.selection_button.grid(row=7, column=0, sticky=tk.EW, pady=6)
+        self.selection_button.grid(row=10, column=0, sticky=tk.EW, pady=6)
         ttk.Label(frame, textvariable=self.selection_var).grid(
-            row=7, column=1, columnspan=2, sticky=tk.W, padx=6
+            row=10, column=1, columnspan=2, sticky=tk.W, padx=6
         )
         self.run_button = ttk.Button(
             frame, text="Export Entire Repository", command=self._start_full_export
         )
-        self.run_button.grid(row=8, column=0, sticky=tk.EW, pady=8)
+        self.run_button.grid(row=11, column=0, sticky=tk.EW, pady=8)
         self.selected_button = ttk.Button(
             frame,
             text="Export Selected Files",
             command=lambda: self._start_scrape(selected=True),
             state=tk.DISABLED,
         )
-        self.selected_button.grid(row=8, column=1, sticky=tk.EW, padx=6, pady=8)
+        self.selected_button.grid(row=11, column=1, sticky=tk.EW, padx=6, pady=8)
         self.cancel_button = ttk.Button(
             frame, text="Cancel", state=tk.DISABLED, command=self._cancel
         )
-        self.cancel_button.grid(row=8, column=2, sticky=tk.EW, padx=(6, 0), pady=8)
+        self.cancel_button.grid(row=11, column=2, sticky=tk.EW, padx=(6, 0), pady=8)
         self.log_text = scrolledtext.ScrolledText(frame, height=12, state=tk.DISABLED)
-        self.log_text.grid(row=9, column=0, columnspan=3, sticky=tk.NSEW)
+        self.log_text.grid(row=12, column=0, columnspan=3, sticky=tk.NSEW)
         ttk.Label(
             frame, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 3)
-        ).grid(row=10, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0))
+        ).grid(row=13, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0))
 
     def _invalidate_selection(self, *_args) -> None:
         self.selected_paths = None
+        self.selected_dirs = None
         self.selection_var.set("No file selection applied")
         self._update_actions()
 
     def _update_actions(self) -> None:
         self.run_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.selection_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
+        self.load_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
+        self.save_button.configure(state=tk.DISABLED if self.running else tk.NORMAL)
         self.selected_button.configure(
-            state=tk.NORMAL if self.selected_paths and not self.running else tk.DISABLED
+            state=tk.NORMAL if self._has_selection() and not self.running else tk.DISABLED
         )
+
+    def _has_selection(self) -> bool:
+        return bool(self.selected_paths or self.selected_dirs)
 
     def _apply_selection(self, paths: tuple[str, ...]) -> None:
         self.selected_paths = paths or None
+        self.selected_dirs = None
         self.selection_var.set(f"{len(paths):,} file(s) selected" if paths else "No files selected")
         self._update_actions()
 
@@ -154,6 +182,7 @@ class RepoScrapeGUI:
             output,
             on_apply=self._apply_selection,
             initial_paths=self.selected_paths,
+            initial_dirs=self.selected_dirs,
         )
         browser.transient(self.root)
         browser.grab_set()
@@ -183,8 +212,95 @@ class RepoScrapeGUI:
         self.log_text.see(tk.END)
         self.log_text.configure(state=tk.DISABLED)
 
+    def _current_profile(self, *, selected: bool) -> ContextProfile:
+        token_text = self.token_var.get().strip()
+        total_text = self.total_token_var.get().strip()
+        return ContextProfile(
+            include_files=self.selected_paths if selected else None,
+            include_dirs=self.selected_dirs if selected else None,
+            parts=int(self.parts_var.get()),
+            max_file_bytes=int(self.max_bytes_var.get()),
+            max_tokens=int(token_text) if token_text else None,
+            max_total_tokens=int(total_text) if total_text else None,
+            manifest=self.manifest_var.get(),
+            output_format=self.format_var.get(),
+            oversized=self.oversized_var.get(),
+            tokenizer=self.tokenizer_var.get().strip(),
+        )
+
+    def _save_profile(self) -> None:
+        if self.running:
+            return
+        selected = self._has_selection()
+        if not selected and not messagebox.askyesno(
+            "Save full-repository profile", "Save settings for the entire repository?"
+        ):
+            return
+        try:
+            profile = self._current_profile(selected=selected)
+            path = filedialog.asksaveasfilename(
+                title="Save Context Profile",
+                defaultextension=PROFILE_SUFFIX,
+                filetypes=[("RepoScrape profiles", "*" + PROFILE_SUFFIX)],
+                confirmoverwrite=False,
+            )
+            if not path:
+                return
+            overwrite = Path(path).exists()
+            if overwrite and not messagebox.askyesno(
+                "Replace Profile", "Replace this saved profile?"
+            ):
+                return
+            save_profile(path, profile, overwrite=overwrite)
+            self.status_var.set(f"Saved profile: {Path(path).name}")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Profile Error", str(exc))
+
+    def _apply_profile(self, profile: ContextProfile) -> None:
+        # Traces invalidate old selection while eligibility settings change.
+        # Restore the loaded scope only after changing all those settings.
+        self.parts_var.set(str(profile.parts))
+        self.max_bytes_var.set(str(profile.max_file_bytes))
+        self.token_var.set("" if profile.max_tokens is None else str(profile.max_tokens))
+        self.total_token_var.set(
+            "" if profile.max_total_tokens is None else str(profile.max_total_tokens)
+        )
+        self.manifest_var.set(profile.manifest)
+        self.oversized_var.set(profile.oversized)
+        self.tokenizer_var.set(profile.tokenizer)
+        self.format_var.set(profile.output_format)
+        self._change_format(None)
+        self.selected_paths = profile.include_files
+        self.selected_dirs = profile.include_dirs
+        if profile.selected:
+            self.selection_var.set(
+                f"Profile: {len(profile.include_files or ()):,} file(s), "
+                f"{len(profile.include_dirs or ()):,} subtree(s)"
+            )
+        else:
+            self.selection_var.set("Full-repository profile")
+        self._update_actions()
+
+    def _load_profile(self) -> None:
+        if self.running:
+            return
+        if not self.repo_var.get().strip() or not self.output_var.get().strip():
+            messagebox.showerror("Profile Error", "Choose a repository and output before loading.")
+            return
+        path = filedialog.askopenfilename(
+            title="Load Context Profile", filetypes=[("RepoScrape profiles", "*" + PROFILE_SUFFIX)]
+        )
+        if not path:
+            return
+        try:
+            profile = load_profile(path)
+            self._apply_profile(profile)
+            self.status_var.set(f"Loaded profile: {Path(path).name}")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Profile Error", str(exc))
+
     def _start_full_export(self) -> None:
-        if self.selected_paths and not messagebox.askyesno(
+        if self._has_selection() and not messagebox.askyesno(
             "Export Entire Repository",
             "Ignore the applied selection and export all eligible repository files?",
         ):
@@ -194,26 +310,15 @@ class RepoScrapeGUI:
     def _start_scrape(self, *, selected: bool = False) -> None:
         if self.running:
             return
-        if selected and not self.selected_paths:
+        if selected and not self._has_selection():
             messagebox.showerror("Selection Required", "Apply a nonempty file selection first.")
             return
-        paths = self.selected_paths if selected else None
         repo = self.repo_var.get().strip()
         output = self.output_var.get().strip()
         try:
-            parts = int(self.parts_var.get())
-            max_bytes = int(self.max_bytes_var.get())
-            token_text = self.token_var.get().strip()
-            max_tokens = int(token_text) if token_text else None
-            if not 1 <= parts <= 50 or max_bytes < 1:
-                raise ValueError("Parts must be 1–50; max file bytes must be positive.")
-            if max_tokens is not None and (max_tokens < 1 or parts != 1):
-                raise ValueError("Enter a positive token budget with parts set to 1.")
             if not repo or not output:
                 raise ValueError("Select a repository root and output filename.")
-            oversized = self.oversized_var.get()
-            if max_tokens is None and oversized != "error":
-                raise ValueError("Skip or split requires an estimated token budget.")
+            profile = self._current_profile(selected=selected)
         except ValueError as exc:
             messagebox.showerror("Invalid Input", str(exc))
             return
@@ -228,44 +333,17 @@ class RepoScrapeGUI:
         self.status_var.set("Scraping...")
         threading.Thread(
             target=self._run_worker,
-            args=(
-                repo,
-                output,
-                parts,
-                max_bytes,
-                max_tokens,
-                self.manifest_var.get(),
-                self.format_var.get(),
-                paths,
-                oversized,
-            ),
+            args=(repo, output, profile),
         ).start()
 
-    def _run_worker(
-        self,
-        repo,
-        output,
-        parts,
-        max_bytes,
-        max_tokens,
-        manifest,
-        output_format,
-        paths,
-        oversized,
-    ) -> None:
+    def _run_worker(self, repo, output, profile: ContextProfile) -> None:
         try:
             written = scrape_repo(
                 repo,
                 output,
-                parts,
                 progress=lambda msg: self.events.put(("log", msg)),
-                max_file_bytes=max_bytes,
-                max_tokens=max_tokens,
-                manifest=manifest,
-                output_format=output_format,
                 cancel_event=self.cancel_event,
-                include_files=paths,
-                oversized=oversized,
+                **profile.export_kwargs(),
             )
         except ScrapeCancelled:
             self.events.put(("cancelled", "Cancelled before publication"))

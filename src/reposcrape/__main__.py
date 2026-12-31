@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 
 from reposcrape import __version__
-from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
+from reposcrape.profiles import ContextProfile, load_profile, save_profile
 from reposcrape.scraper import scrape_repo
 
 
@@ -28,16 +28,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     parser = argparse.ArgumentParser(description="Export local repository context.")
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--repo", required=True, help="Repository root")
-    parser.add_argument("--out", required=True, help="Output filename")
+    parser.add_argument("--repo", help="Repository root (required for export)")
+    parser.add_argument("--out", help="Output filename (required for export)")
     split = parser.add_mutually_exclusive_group()
-    split.add_argument("--parts", type=int, default=1, help="Number of parts (1–50)")
-    split.add_argument("--max-tokens", type=int, help="Estimated tokens per output part")
+    split.add_argument("--parts", type=int, help="Number of parts (1–50)")
+    split.add_argument("--max-tokens", type=int, help="Token budget per output part")
     parser.add_argument(
-        "--manifest", action="store_true", help="Write a metadata-only JSON manifest"
+        "--manifest", action="store_true", default=None, help="Write a metadata-only JSON manifest"
     )
-    parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
-    parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument("--max-file-bytes", type=int)
+    parser.add_argument("--format", choices=["text", "json"])
     parser.add_argument(
         "--include-file", action="append", help="Exact repo-relative file; repeatable"
     )
@@ -45,23 +45,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--oversized",
         choices=["error", "skip", "split"],
-        default="error",
         help="Policy for files exceeding a token budget (default: error)",
     )
+    parser.add_argument("--max-total-tokens", type=int, help="Maximum tokens across all parts")
+    parser.add_argument("--tokenizer", help="estimate (default), model:<name>, encoding:<name>")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--profile", help="Load a saved .reposcrape-profile.json")
+    profiles.add_argument("--save-profile", help="Save settings only; no context export")
+    parser.add_argument("--overwrite-profile", action="store_true", help="Replace a valid profile")
     options = parser.parse_args(args)
+    explicit = {
+        key: value
+        for key, value in {
+            "parts": options.parts,
+            "max_file_bytes": options.max_file_bytes,
+            "max_tokens": options.max_tokens,
+            "max_total_tokens": options.max_total_tokens,
+            "manifest": options.manifest,
+            "output_format": options.format,
+            "include_files": options.include_file,
+            "include_dirs": options.include_dir,
+            "oversized": options.oversized,
+            "tokenizer": options.tokenizer,
+        }.items()
+        if value is not None
+    }
+    if options.overwrite_profile and not options.save_profile:
+        parser.error("--overwrite-profile requires --save-profile")
+    if options.profile and explicit:
+        parser.error("--profile supplies export settings; do not combine with individual settings")
+    if options.save_profile:
+        if options.repo or options.out:
+            parser.error("--save-profile saves settings only; omit --repo and --out")
+    elif not options.repo or not options.out:
+        parser.error("--repo and --out are required for export")
     try:
+        profile = load_profile(options.profile) if options.profile else ContextProfile(**explicit)
+        if options.save_profile:
+            print(save_profile(options.save_profile, profile, overwrite=options.overwrite_profile))
+            return 0
         for path in scrape_repo(
             options.repo,
             options.out,
-            options.parts,
             progress=lambda msg: print(msg, file=sys.stderr),
-            max_file_bytes=options.max_file_bytes,
-            max_tokens=options.max_tokens,
-            manifest=options.manifest,
-            output_format=options.format,
-            include_files=options.include_file,
-            include_dirs=options.include_dir,
-            oversized=options.oversized,
+            **profile.export_kwargs(),
         ):
             print(path)
     except KeyboardInterrupt:

@@ -1,6 +1,6 @@
 # Architecture and tests
 
-RepoScrape keeps presentation separate from its standard-library-only export API.
+RepoScrape keeps presentation separate from its standard-library export API by default, with optional local model tokenization.
 
 ```mermaid
 flowchart TD
@@ -8,12 +8,16 @@ flowchart TD
   SELECT --> API[scrape_repo]
   GUI --> API
   CLI[Headless CLI] --> API
+  PROFILE[Portable context profile] --> GUI
+  PROFILE --> CLI
+  PLAN --> TOK[Token count and cumulative guard]
+  TOK --> WRITE
   API --> DISC[Safe discovery and ignore matcher]
   DISC --> FILTER[Explicit allowlist or full export]
   FILTER --> READ[Bounded per-file reader and secret screening]
   READ --> SPOOL[Temporary permitted-content spool + metadata]
   SPOOL --> PLAN[Tree and fixed-count / token-budget plan]
-  PLAN --> WRITE[Staged text / JSON / manifest writer]
+  WRITE[Staged text / JSON / manifest writer]
   WRITE --> OUTPUT[Publish output files]
 ```
 
@@ -31,6 +35,8 @@ flowchart TD
 | `scraper.py` | Public orchestration API, progress and common validation |
 | `selection/index.py`, `selection/manager.py`, `selection/filters.py` | Safe metadata index, selection state, search and extension filters |
 | `selection/browser.py`, `selection/scope.py` | Desktop preview/apply workflow and shared repo-relative allowlist |
+| `profiles.py` | Immutable export settings, strict versioned JSON, bounded reads and safe writes |
+| `tokenization.py` | Dependency-free estimate, optional lazy tiktoken adapter and backend attribution |
 | `gui.py` | Tkinter main thread and worker communicating through a queue |
 | `__main__.py` | Argparse CLI and lazy GUI launch |
 
@@ -39,6 +45,10 @@ The main pipeline walks the repository once, reads at most the configured limit 
 Selected exports compare IDs against the current discovery inventory before the content reader runs. Directory selectors match whole path components. The GUI uses exact file snapshots; newly created files do not expand an applied selection. Discovery and reads still enforce all safety exclusions; the tree is pruned to admitted files and their ancestors. Metadata-only manifests may describe unselected files.
 
 An oversized token-budget block is kept as a whole by default (planning then errors if it cannot fit). Optional skip and split policies operate during per-file spooling. Split mode first screens the entire permitted input, then uses encoded block sizes to locate Unicode-safe chunk boundaries. JSON escapes and chunk metadata count toward the budget; the writer never splits a serialized block. The original 50-part cap remains in force.
+
+Profiles use exactly the same settings validation as direct exports. The profile schema stores neither the repository nor destination; they are selected separately. File selectors are snapshots and subtree selectors are evaluated against current discovery. Loading does not read source or initialize the tokenizer until export.
+
+The default estimate uses exact formatted UTF-8 byte lengths (not file metadata) and needs no additional materialization. Model mode counts complete serialized parts with tiktoken and bounds part materialization at 32 MiB. Candidate packing is a search heuristic: it measures actual serialized payloads, replans with final part-count metadata, then verifies all final part counts. The cumulative limit sums counts of each complete context part. No output is staged until budget checks pass. Tokenizer initialization may obtain public vocabulary data; source tokenization is local and no prompt/API framing is counted.
 
 The legacy `collect_files()`, `build_structure()` and `write_output()` APIs remain available; the compatibility list API is intentionally not a bounded whole-repository memory interface.
 
@@ -53,13 +63,15 @@ The legacy `collect_files()`, `build_structure()` and `write_output()` APIs rema
 | `test_json_export.py` | JSON schema, multipart serialization, budget and repeat export |
 | `tests/selection/` | Metadata indexing, filters, snapshot selection, safety revalidation and CLI/API integration |
 | `test_budget_overflow.py` | Oversized policy validation, skip manifests, Unicode/JSON reconstruction, hard safety limits |
+| `test_profiles.py` | Portable schema, safe replacement, revalidated selection and CLI/API profile workflow |
+| `test_tokenization.py` | Full serialized part counting, optional local BPE, model budget packing, cumulative failures |
 | `test_entrypoints.py` | CLI dispatch, errors, version and JSON/manifest options |
 
 Run a group with `uv run --locked pytest tests/test_hardening.py -v`. The original 27 tests remain unchanged. The CI workflow executes the entire suite plus lint, formatting, packaging and CLI smoke checks on Windows and Linux with Python 3.12. Symlink creation tests skip only when the platform lacks permission to create the test symlinks. Interactive GUI behavior should also be smoke-tested on a desktop.
 
 ## Future work
 
-Future work includes saved selections, precise model tokenizers, incremental exports and relevance recommendations. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
+Future work includes incremental exports, change detection, and relevance recommendations. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
 
 ## Desktop acceptance checklist
 
@@ -75,3 +87,11 @@ Future work includes saved selections, precise model tokenizers, incremental exp
 6. Try a small token budget with error, skip and split; verify byte-size estimates,
    chunk labels and no partial publication on errors or cancellation.
 7. Verify full export still works and asks before disregarding an applied selection.
+
+Phase 3 desktop acceptance:
+
+1. Select a repository and output, apply a selection, set per-part/total budgets and save a profile.
+2. Close and reopen the GUI, choose root and output, reload the profile and verify the original scope/settings.
+3. Export selected files; verify the context and manifest counts. Confirm changing root/output clears selection.
+4. Relaunch with the model-token extra, select an encoding and export. Verify the tokenizer attribution in the manifest.
+5. Set the total limit below the planned count and verify existing outputs are preserved.

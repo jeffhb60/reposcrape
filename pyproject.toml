@@ -7,11 +7,14 @@ source = ["src/reposcrape"]
 
 [project]
 name = "reposcrape"
-version = "0.2.0"
-description = "Zero-dependency Python GUI tool to scrape a repository into evenly-split text files."
+version = "0.3.0"
+description = "Local repository context exports with interactive selection and token budgeting."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
+
+[project.optional-dependencies]
+model-tokens = ["tiktoken>=0.14,<1"]
 
 [project.scripts]
 reposcrape = "reposcrape.__main__:main"

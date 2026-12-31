@@ -13,6 +13,8 @@ from reposcrape.export_plan import (
     budget_groups,
     check_cancel,
     fixed_groups,
+    model_budget_groups,
+    part_count,
     spool_entries,
     write_json_part,
     write_manifest,
@@ -26,9 +28,11 @@ from reposcrape.output_writer import (
     output_paths,
     stage_outputs,
 )
+from reposcrape.profiles import ContextProfile
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
 from reposcrape.selection.scope import ExportSelection
 from reposcrape.structure_builder import render_structure
+from reposcrape.tokenization import resolve_counter
 
 
 def scrape_repo(
@@ -45,6 +49,8 @@ def scrape_repo(
     include_files: Iterable[str] | None = None,
     include_dirs: Iterable[str] | None = None,
     oversized: str = "error",
+    tokenizer: str = "estimate",
+    max_total_tokens: int | None = None,
 ) -> list[str]:
     """Export local repository context using a bounded per-file read and disk spool."""
 
@@ -52,26 +58,36 @@ def scrape_repo(
         if progress:
             progress(message)
 
-    if not isinstance(parts, int) or not 1 <= parts <= 50:
-        raise ValueError("parts must be an integer between 1 and 50")
-    if not isinstance(max_file_bytes, int) or max_file_bytes < 1:
-        raise ValueError("max_file_bytes must be a positive integer")
-    if max_tokens is not None and (not isinstance(max_tokens, int) or max_tokens < 1 or parts != 1):
-        raise ValueError("max_tokens must be positive and cannot be combined with multiple parts")
+    profile = ContextProfile(
+        include_files=include_files,
+        include_dirs=include_dirs,
+        parts=parts,
+        max_file_bytes=max_file_bytes,
+        max_tokens=max_tokens,
+        max_total_tokens=max_total_tokens,
+        manifest=manifest,
+        output_format=output_format,
+        oversized=oversized,
+        tokenizer=tokenizer,
+    )
     root = Path(repo_root).expanduser().resolve()
     if not root.is_dir():
         raise ValueError("Repository root is not a valid directory")
     if not str(output_name).strip():
         raise ValueError("Output filename is required")
     output_name = normalize_output_path(output_name, output_format)
-    if oversized not in {"error", "skip", "split"}:
-        raise ValueError("oversized must be error, skip or split")
-    if max_tokens is None and oversized != "error":
-        raise ValueError("oversized skip or split requires max_tokens")
-    selection = ExportSelection.create(include_files, include_dirs)
+    selection = ExportSelection.create(profile.include_files, profile.include_dirs)
+    check_cancel(cancel_event)
+    counter = resolve_counter(tokenizer)
     observed: set[str] = set()
     admitted_dirs: set[Path] = set()
     check_cancel(cancel_event)
+    if selection is None:
+        log("Export scope: entire repository")
+    else:
+        log(
+            f"Export scope: {len(selection.files)} file(s), {len(selection.directories)} subtree(s)"
+        )
     log("Loading ignore rules...")
     matcher = IgnoreMatcher(root)
     log("Discovering repository...")
@@ -117,6 +133,7 @@ def scrape_repo(
                 max_tokens=max_tokens,
                 oversized=oversized,
                 cancel=cancel_event,
+                counter=counter,
             )
             if not items:
                 skipped(relative, status)
@@ -144,10 +161,32 @@ def scrape_repo(
         check_cancel(cancel_event)
         structure = render_structure(root, entries)
         if max_tokens is not None:
-            groups = budget_groups(files, structure, max_tokens, output_format)
+            groups = (
+                model_budget_groups(
+                    files, structure, max_tokens, output_format, counter, cancel_event
+                )
+                if counter.exact
+                else budget_groups(files, structure, max_tokens, output_format)
+            )
         else:
             groups = fixed_groups(files, parts)
         targets = output_paths(output_name, len(groups))
+        counts = []
+        for number, (target, group) in enumerate(zip(targets, groups, strict=True), start=1):
+            size, tokens = part_count(
+                group, structure, number, len(groups), output_format, counter, cancel_event
+            )
+            if max_tokens is not None and tokens > max_tokens:
+                raise ValueError(f"Formatted part exceeds the token budget: {target.name}")
+            counts.append({"path": target.name, "bytes": size, "tokens": tokens})
+            log(f"{target.name}: {tokens:,} tokens ({counter.label})")
+        total_tokens = sum(part["tokens"] for part in counts)
+        log(f"Total context: {total_tokens:,} tokens ({counter.label})")
+        if max_total_tokens is not None and total_tokens > max_total_tokens:
+            raise ValueError(
+                f"Total context exceeds max_total_tokens: {total_tokens} > {max_total_tokens}; "
+                "select fewer files or increase the total budget"
+            )
         outputs = []
         for number, (target, group) in enumerate(zip(targets, groups, strict=True), start=1):
             for item in group:
@@ -181,6 +220,8 @@ def scrape_repo(
                         _write_manifest,
                         records=records,
                         targets=targets,
+                        tokenization=counter.description(),
+                        part_counts=counts,
                     ),
                 )
             )

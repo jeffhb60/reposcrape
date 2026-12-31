@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from threading import Event
 from typing import TextIO
@@ -15,8 +16,12 @@ from reposcrape.output_writer import (
     _part1_header,
     format_file_block,
 )
-
-BYTES_PER_ESTIMATED_TOKEN = 4
+from reposcrape.tokenization import (
+    BYTES_PER_ESTIMATED_TOKEN,
+    MAX_MODEL_PART_BYTES,
+    TokenCounter,
+)
+from reposcrape.tokenization import estimate_tokens as estimate_tokens
 
 
 class ScrapeCancelled(Exception):
@@ -36,6 +41,32 @@ class SpoolEntry:
     status: str
     chunk: int | None = None
     chunks: int | None = None
+
+
+def _fitting_prefix(start: int, stop: int, fits: Callable[[int], bool]) -> int:
+    """Probe short prefixes first, then refine; every accepted prefix was measured.
+
+    Token lengths can be nonmonotone. This is conservative packing, not a
+    guarantee of a globally maximal prefix. Exponential probes avoid encoding
+    most of a large repository merely to find one small budget-sized part.
+    """
+    end = start
+    step = 1
+    while end < stop:
+        candidate = min(stop, start + step)
+        if not fits(candidate):
+            low, high = end + 1, candidate - 1
+            while low <= high:
+                middle = (low + high) // 2
+                if fits(middle):
+                    end = middle
+                    low = middle + 1
+                else:
+                    high = middle - 1
+            break
+        end = candidate
+        step *= 2
+    return end
 
 
 def spool_entry(
@@ -89,6 +120,7 @@ def spool_entries(
     max_tokens: int | None = None,
     oversized: str = "error",
     cancel: Event | None = None,
+    counter: TokenCounter | None = None,
 ) -> tuple[list[SpoolEntry], str]:
     """Screen the entire bounded file before optionally splitting its normalized text."""
     check_cancel(cancel)
@@ -107,7 +139,13 @@ def spool_entries(
     if max_tokens is None or oversized == "error":
         return [save(block)], status
     capacity = continuation_capacity(max_tokens, output_format)
-    if len(block) <= capacity:
+
+    def fits(candidate: bytes) -> bool:
+        if counter is not None and counter.exact:
+            return model_block_fits(candidate, max_tokens, output_format, counter)
+        return len(candidate) <= capacity
+
+    if fits(block):
         return [save(block)], status
     if oversized == "skip":
         return [], "token_budget"
@@ -124,31 +162,30 @@ def spool_entries(
         check_cancel(cancel)
         if len(spans) == 50:
             raise ValueError(f"File requires more than 50 chunks: {relative}")
-        low, high = start + 1, min(len(content), start + max(1, capacity))
-        end = start
-        while low <= high:
+        high = (
+            len(content)
+            if counter is not None and counter.exact
+            else min(len(content), start + max(1, capacity))
+        )
+
+        def prefix_fits(middle: int, beginning: int = start) -> bool:
             check_cancel(cancel)
-            middle = (low + high) // 2
-            candidate = _block(relative, content[start:middle], status, output_format, 50, 50)
-            if len(candidate) <= capacity:
-                end = middle
-                low = middle + 1
-            else:
-                high = middle - 1
+            candidate = _block(relative, content[beginning:middle], status, output_format, 50, 50)
+            return fits(candidate)
+
+        end = _fitting_prefix(start, high, prefix_fits)
         if end == start:
             raise ValueError(f"Token budget too small for a chunk of: {relative}")
         spans.append((start, end))
         start = end
     total = len(spans)
-    return [
-        save(_block(relative, content[a:b], status, output_format, n, total), n, total)
-        for n, (a, b) in enumerate(spans, 1)
-    ], status
-
-
-def estimate_tokens(size_bytes: int) -> int:
-    """Model-neutral approximation, not a tokenizer or a model's hard limit."""
-    return (size_bytes + BYTES_PER_ESTIMATED_TOKEN - 1) // BYTES_PER_ESTIMATED_TOKEN
+    result = []
+    for n, (a, b) in enumerate(spans, 1):
+        chunk = _block(relative, content[a:b], status, output_format, n, total)
+        if not fits(chunk):
+            raise ValueError(f"Final chunk exceeds the token budget: {relative}")
+        result.append(save(chunk, n, total))
+    return result, status
 
 
 def fixed_groups(entries: Sequence[SpoolEntry], parts: int) -> list[list[SpoolEntry]]:
@@ -254,14 +291,127 @@ def write_json_part(
     stream.write("]}\n")
 
 
-def write_manifest(stream: TextIO, records: list[dict], targets: Sequence[Path]) -> None:
+def part_size(
+    group: Sequence[SpoolEntry], structure: str, number: int, total: int, output_format: str
+) -> int:
+    """Exact serialized UTF-8 byte length using metadata, without reading the spool."""
+    if output_format == "json":
+        overhead = len(json_header(structure, number, total).encode("utf-8")) + 3
+        overhead += max(0, len(group) - 1)
+    else:
+        header = _part1_header(structure) if number == 1 else _continued_header(number, total)
+        overhead = len(header.encode("utf-8"))
+    return overhead + sum(entry.block_bytes for entry in group)
+
+
+def part_count(
+    group: Sequence[SpoolEntry],
+    structure: str,
+    number: int,
+    total: int,
+    output_format: str,
+    counter: TokenCounter,
+    cancel: Event | None,
+) -> tuple[int, int]:
+    """Count the complete serialized payload, including boundaries, not summed BPE counts."""
+    check_cancel(cancel)
+    size = part_size(group, structure, number, total, output_format)
+    if not counter.exact:
+        return size, estimate_tokens(size)
+    if size > MAX_MODEL_PART_BYTES:
+        raise ValueError("Model token counting exceeds the 32 MiB serialized-part limit")
+    stream = StringIO()
+    writer = write_json_part if output_format == "json" else write_text_part
+    writer(stream, structure, group, number, total, cancel)
+    result = counter.count(stream.getvalue())
+    check_cancel(cancel)
+    return size, result
+
+
+def model_block_fits(block: bytes, limit: int, output_format: str, counter: TokenCounter) -> bool:
+    if output_format == "json":
+        before, after = json_header("", 50, 50), "]}\n"
+    else:
+        before, after = _continued_header(50, 50), ""
+    if len(block) + len(before.encode("utf-8")) + len(after) > MAX_MODEL_PART_BYTES:
+        return False
+    return counter.count(before + block.decode("utf-8") + after) <= limit
+
+
+def model_budget_groups(
+    entries: Sequence[SpoolEntry],
+    structure: str,
+    max_tokens: int,
+    output_format: str,
+    counter: TokenCounter,
+    cancel: Event | None,
+) -> list[list[SpoolEntry]]:
+    """Greedily pack verified contiguous groups, using actual serialized token counts.
+
+    Part-count metadata can change tokenization. Replan with the actual part
+    count until stable; fail closed on a cycle rather than publish an overrun.
+    """
+    total_hint = 50
+    seen = set()
+    while total_hint not in seen:
+        seen.add(total_hint)
+        groups: list[list[SpoolEntry]] = []
+        start = 0
+
+        def fits(group: Sequence[SpoolEntry], number: int, total: int = total_hint) -> bool:
+            if part_size(group, structure, number, total, output_format) > MAX_MODEL_PART_BYTES:
+                return False
+            return (
+                part_count(group, structure, number, total, output_format, counter, cancel)[1]
+                <= max_tokens
+            )
+
+        if not fits([], 1):
+            raise ValueError("Repository structure exceeds the model token budget")
+        while start < len(entries) or not groups:
+            check_cancel(cancel)
+            number = len(groups) + 1
+            if number > 50:
+                raise ValueError("Model token budget requires more than 50 parts")
+
+            def prefix_fits(end: int, beginning: int = start, part_number: int = number) -> bool:
+                return fits(entries[beginning:end], part_number)
+
+            end = _fitting_prefix(start, len(entries), prefix_fits)
+            if end == start and start < len(entries) and number != 1:
+                raise ValueError(f"File exceeds the model token budget: {entries[start].path}")
+            groups.append(list(entries[start:end]))
+            start = end
+        if len(groups) == total_hint:
+            return groups
+        total_hint = len(groups)
+    raise ValueError("Model budget could not stabilize; increase the budget or select fewer files")
+
+
+def write_manifest(
+    stream: TextIO,
+    records: list[dict],
+    targets: Sequence[Path],
+    *,
+    tokenization: dict | None = None,
+    part_counts: list[dict] | None = None,
+) -> None:
     """Write metadata only; no source contents or absolute paths."""
     json.dump(
         {
             "schema": "reposcrape-manifest-v1",
             "outputs": [target.name for target in targets],
             "entries": records,
-            "token_estimator": "ceil(utf8_bytes/4)",
+            "token_estimator": (tokenization or {}).get("method", "ceil(utf8_bytes/4)"),
+            **(
+                {
+                    "tokenization": tokenization,
+                    "part_counts": part_counts,
+                    "total_tokens": sum(part["tokens"] for part in part_counts or []),
+                }
+                if tokenization is not None
+                else {}
+            ),
         },
         stream,
         indent=2,

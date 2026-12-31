@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Added
+- Portable versioned context profiles for the GUI, CLI and Python API; store
+  selections and settings without source contents or host locations.
+- Optional locked tiktoken extra for model- or encoding-specific token counts;
+  the default estimator requires no third-party runtime dependencies.
+- A cumulative token limit, exact serialized-part counting in model mode,
+  per-part byte/token counts and total token attribution in manifests and logs.
+- Optional tokenizer tests in the Windows/Linux CI matrix.
+
+### Fixed
+- Reject malformed, linked, oversized and foreign profile files; require explicit
+  replacement of existing valid profiles and exclude profile files from context.
+- Revalidate loaded selectors and fail before publishing outputs that exceed
+  per-part or cumulative token limits.
+
 ## [0.2.0]
 
 ### Added
@@ -61,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Test suite (`tests/`)**: 27 unit and locked regression contract tests (`test_regression.py`) with shared fixtures (`sample_repo`, `empty_repo`, `windows_style_repo`).
 - **Documentation & repo hygiene**: Detailed `README.md` with Mermaid architecture and threading diagrams, example `.repoignore`, `.gitignore`, and MIT `LICENSE`.
 
-[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jeffhb60/reposcrape/compare/v0.3.0...HEAD
 [0.1.1]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.1
-[0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0[0.2.0]: https://github.com/jeffhb60/reposcrape/compare/v0.1.1...v0.2.0
+[0.1.0]: https://github.com/jeffhb60/reposcrape/releases/tag/v0.1.0
+[0.2.0]: https://github.com/jeffhb60/reposcrape/compare/v0.1.1...v0.2.0
+[0.3.0]: https://github.com/jeffhb60/reposcrape/compare/v0.2.0...v0.3.0
