@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Added
+- Deterministic, dependency-free task relevance recommendations using filename,
+  directory and screened content matches, with explainable ranking.
+- Greedy whole-file selection with a conservative single-part estimated token
+  budget including serialized blocks and tree/header overhead.
+- Desktop review dialog, recommendation-only CLI JSON report, optional reusable
+  profile and Python recommendation API.
+- Regression coverage for ranking, safety, empty results, cancellation, profile
+  handoff and estimated text/JSON export bounds.
+
+### Changed
+- Keep recommendations separate from export: no automatic context publication
+  or selection changes without explicit user action.
+- Reuse existing export-header recognition to exclude prior context and manifests
+  from recommendation candidates, even after changing the destination.
+
 ## [0.4.0]
 
 ### Added

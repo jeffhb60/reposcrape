@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
 from reposcrape import __version__
 from reposcrape.profiles import ContextProfile, load_profile, save_profile
+from reposcrape.recommendations import recommend_context
 from reposcrape.scraper import scrape_repo
 
 
@@ -28,8 +30,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     parser = argparse.ArgumentParser(description="Export local repository context.")
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--repo", help="Repository root (required for export)")
-    parser.add_argument("--out", help="Output filename (required for export)")
+    parser.add_argument("--repo", help="Repository root (required for export or recommendation)")
+    parser.add_argument("--out", help="Output filename (also used for recommendation exclusions)")
     split = parser.add_mutually_exclusive_group()
     split.add_argument("--parts", type=int, help="Number of parts (1–50)")
     split.add_argument("--max-tokens", type=int, help="Token budget per output part")
@@ -55,6 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--overwrite-profile", action="store_true", help="Replace a valid profile")
     parser.add_argument("--since", help="Export changes since a saved .reposcrape-snapshot.json")
     parser.add_argument("--snapshot", help="Write a new immutable export baseline after success")
+    parser.add_argument("--recommend", metavar="TASK", help="Recommend files; no context export")
+    parser.add_argument("--recommend-budget", type=int, help="Estimated single-part token budget")
     options = parser.parse_args(args)
     explicit = {
         key: value
@@ -74,6 +78,48 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     if options.overwrite_profile and not options.save_profile:
         parser.error("--overwrite-profile requires --save-profile")
+    if options.recommend is not None:
+        if not options.repo or not options.out or options.recommend_budget is None:
+            parser.error("--recommend requires --repo, --out and --recommend-budget")
+        if (
+            options.profile
+            or options.since
+            or options.snapshot
+            or any(
+                key in explicit
+                for key in ("parts", "max_tokens", "max_total_tokens", "oversized", "tokenizer")
+            )
+        ):
+            parser.error(
+                "Recommendation mode does not accept profile loading, splitting, "
+                "tokenizer or snapshot options"
+            )
+        try:
+            plan = recommend_context(
+                options.repo,
+                options.out,
+                options.recommend,
+                options.recommend_budget,
+                **{key: value for key, value in explicit.items() if key != "manifest"},
+                progress=lambda msg: print(msg, file=sys.stderr),
+            )
+            print(json.dumps(plan.report(), ensure_ascii=True, indent=2))
+            if options.save_profile:
+                saved = save_profile(
+                    options.save_profile,
+                    plan.to_profile(manifest=bool(options.manifest)),
+                    overwrite=options.overwrite_profile,
+                )
+                print(f"Saved recommendation profile: {saved}", file=sys.stderr)
+        except KeyboardInterrupt:
+            print("RepoScrape: cancelled", file=sys.stderr)
+            return 130
+        except (OSError, ValueError) as exc:
+            print(f"RepoScrape: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if options.recommend_budget is not None:
+        parser.error("--recommend-budget requires --recommend")
     if options.profile and explicit:
         parser.error("--profile supplies export settings; do not combine with individual settings")
     if options.save_profile:

@@ -21,7 +21,7 @@ def test_cli_version(capsys: pytest.CaptureFixture) -> None:
     with pytest.raises(SystemExit) as error:
         cli.main(["--version"])
     assert error.value.code == 0
-    assert capsys.readouterr().out.strip() == "0.4.0"
+    assert capsys.readouterr().out.strip() == "0.5.0"
 
 
 def test_cli_json_and_manifest(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

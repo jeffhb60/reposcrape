@@ -1,6 +1,6 @@
 # RepoScrape
 
-**v0.4.0** · MIT · Python 3.12+ (tested on 3.12) · No required third-party runtime dependencies
+**v0.5.0** · MIT · Python 3.12+ (tested on 3.12) · No required third-party runtime dependencies
 
 RepoScrape is a local-first desktop tool, CLI, and Python library for turning a repository into portable context for LLMs, code reviews, and audits. It exports a directory tree and source files while applying safety exclusions and repository ignore rules.
 
@@ -129,6 +129,86 @@ LLM received an export. Use a successor as the next baseline only after the
 complete export has been successfully delivered and applied to the same context.
 If you start a new LLM conversation without prior context, export a new full
 baseline instead.
+
+### Task-driven context recommendations (Phase 5)
+
+Find relevant files for a specific task instead of manually searching the
+entire repository. Recommendations are local, deterministic keyword matches
+against filenames, directory names and safely screened UTF-8 file contents.
+They require no LLM, embeddings, API key, model download or new dependency.
+
+In **Browse and Select Files**, click **Recommend...**, enter a task such as
+`incremental snapshot token budget`, choose an estimated token budget, and
+click **Find Files**. Review the ranked paths, estimated block costs and matched
+terms. **Use Recommended Files** replaces the browser's checked files with the
+proposed set; you can then add or remove files by hand before **Apply
+Selection**. Closing or cancelling the dialog leaves selection unchanged.
+Recommendations search the indexed repository, not just the visible filter
+or current checkboxes. Set the main **Total token limit** to enforce the
+desired budget at export time. The recommendation dialog does not change
+the main export settings.
+
+```powershell
+# Print a metadata-only JSON recommendation report without exporting source.
+uv run --locked reposcrape --repo . --out ../focused.json --format json --recommend "incremental snapshot token budget" --recommend-budget 8000
+
+# Optionally save a reusable profile containing the proposed exact file selection.
+uv run --locked reposcrape --repo . --out ../focused.json --format json --recommend "snapshot validation" --recommend-budget 8000 --save-profile .reposcrape/review.reposcrape-profile.json --manifest
+
+# Review the proposed files, then explicitly export with the saved profile.
+uv run --locked reposcrape --repo . --out ../focused.json --profile .reposcrape/review.reposcrape-profile.json
+```
+
+The recommendation mode requires `--repo`, `--out` (used only to exclude the
+intended output family), and `--recommend-budget`. Limit the search with
+`--include-dir` or `--include-file` if desired. The output filename is not written
+in recommendation mode. `--save-profile` is optional, saves settings only, and
+refuses an empty recommendation or an existing profile without explicit
+`--overwrite-profile`. The manifest flag configures the saved profile, not
+the recommendation report.
+
+```python
+from reposcrape.recommendations import recommend_context
+from reposcrape.scraper import scrape_repo
+
+plan = recommend_context(".", "../focused.txt", "token budget splitting", 8000)
+for item in plan.candidates:
+    print(item.path, item.score, item.block_tokens, item.reason, item.selected)
+
+# Review first, then explicitly choose to export or save a profile.
+if plan.selected_paths:
+    scrape_repo(".", "../focused.txt", **plan.to_profile(manifest=True).export_kwargs())
+```
+
+**How it works and what to expect:**
+
+- Task terms are case-folded and split on path separators, snake_case and
+  common camelCase boundaries; simple English plurals are normalized and common stop words are omitted. Filename
+  matches receive the highest weight, then directory matches, then content.
+  Exact filename-stem matches receive an additional boost. Repeated content occurrences are capped, and distinct term coverage is
+  rewarded. Unmatched files are never added just to fill the budget.
+- The rank-first greedy planner admits whole files while reserving enough
+  formatted UTF-8 bytes for the single-part text/JSON header, tree, file blocks
+  and JSON delimiters. It skips oversized matches and continues trying
+  smaller ones. The reported total is a conservative byte-estimator bound,
+  not an exact model token count or the sum of displayed block estimates.
+  A saved profile enforces the same cumulative estimated limit at export.
+- No matching files or no files fitting the budget means an empty proposal,
+  never a full-repository fallback. The report includes all matching
+  candidates, reasons, selection flags and skip-reason counts, but no source
+  excerpts or absolute repository path. The task terms and relative paths
+  are still private metadata; review before sharing the report.
+- Each scan reads eligible files one at a time and reuses the safe traversal,
+  ignore, size and secret checks. Binary/unreadable files, profile/snapshot
+  metadata, destination output families, and recognized prior RepoScrape
+  exports are excluded. The export itself revalidates files and budgets.
+- Recommendations are heuristic, not semantic search, dependency analysis
+  or a guarantee of completeness. The budget covers a single estimated
+  export, not model-aware tokenization, multipart overhead, delta metadata or
+  API message framing. These modes remain available for explicit exports
+  through the existing planner. Changed files can make a previous estimate
+  stale; use the final export's token limit. A changed recommended selection
+  also requires a new full baseline before using incremental exports.
 
 ### Python API
 
@@ -283,4 +363,4 @@ See [architecture and testing](docs/ARCHITECTURE.md), [changelog](CHANGELOG.md),
 
 ## Roadmap
 
-Phase 2 (v0.2.0) delivered interactive selection and focused exports. Phase 3 (v0.4.0) delivers saved context profiles, cumulative budgets and optional model-specific tokenization. Incremental exports, change detection and relevance recommendations remain future work. All export modes remain local; RepoScrape does not transmit content to an LLM or API.
+Phase 2 (v0.2.0) delivered interactive file selection. Phase 3 (v0.3.0) added saved profiles and model-aware token budgets. Phase 4 (v0.4.0) added incremental exports and snapshots. Phase 5 (v0.5.0) adds task-driven context recommendations. Future work may include dependency-aware recommendations, context caching and integrations. All export modes remain local; RepoScrape does not transmit content to an LLM or API.

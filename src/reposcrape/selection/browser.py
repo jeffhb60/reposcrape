@@ -8,7 +8,9 @@ from tkinter import ttk
 
 from reposcrape.file_reader import read_entry
 from reposcrape.output_writer import output_exclusion
+from reposcrape.recommendations import DEFAULT_RECOMMEND_BUDGET
 from reposcrape.selection import SelectionManager, build_index, filter_files
+from reposcrape.selection.recommendation_dialog import RecommendationDialog
 from reposcrape.selection.scope import ExportSelection
 
 
@@ -16,7 +18,17 @@ class SelectionBrowser(tk.Toplevel):
     """Inspect candidates and apply an immutable snapshot of selected file IDs."""
 
     def __init__(
-        self, parent, root, limit, output, *, on_apply, initial_paths=None, initial_dirs=None
+        self,
+        parent,
+        root,
+        limit,
+        output,
+        *,
+        on_apply,
+        initial_paths=None,
+        initial_dirs=None,
+        output_format="text",
+        recommend_budget=DEFAULT_RECOMMEND_BUDGET,
     ):
         super().__init__(parent)
         self.title("Repository file selection")
@@ -24,6 +36,8 @@ class SelectionBrowser(tk.Toplevel):
         self.root_path = Path(root).expanduser().resolve()
         self.limit = limit
         self.output = output
+        self.output_format = output_format
+        self.recommend_budget = recommend_budget
         self.events = queue.SimpleQueue()
         self.stop = threading.Event()
         self.files = ()
@@ -46,6 +60,10 @@ class SelectionBrowser(tk.Toplevel):
         self.extensions.pack(side=tk.LEFT, padx=5)
         ttk.Button(bar, text="Select all", command=lambda: self.select_all(True)).pack(side=tk.LEFT)
         ttk.Button(bar, text="Clear all", command=lambda: self.select_all(False)).pack(side=tk.LEFT)
+        self.recommend_button = ttk.Button(
+            bar, text="Recommend...", command=self.open_recommendations, state=tk.DISABLED
+        )
+        self.recommend_button.pack(side=tk.LEFT, padx=(5, 0))
         panes = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
         panes.pack(fill=tk.BOTH, expand=True, padx=8)
         left = ttk.Frame(panes)
@@ -148,6 +166,27 @@ class SelectionBrowser(tk.Toplevel):
             yield item
             yield from self.walk(item)
 
+    def open_recommendations(self):
+        if not self.scan_complete or not self.files:
+            return
+        RecommendationDialog(
+            self,
+            self.root_path,
+            self.output,
+            output_format=self.output_format,
+            max_file_bytes=self.limit,
+            paths=tuple(file.path for file in self.files),
+            budget=self.recommend_budget,
+            on_apply=self.use_recommendations,
+        )
+
+    def use_recommendations(self, paths):
+        # This only changes browser checkboxes, not the applied export selection.
+        self.manager.replace(paths)
+        self.query.set("")
+        self.extension.set("All")
+        self.render()
+
     def select_all(self, selected):
         self.manager.select_all() if selected else self.manager.clear()
         self.render()
@@ -230,6 +269,7 @@ class SelectionBrowser(tk.Toplevel):
                         if self.initial_selection.matches(file.path):
                             self.manager.set_file(file.path, True)
                 self.scan_complete = True
+                self.recommend_button.configure(state=tk.NORMAL if payload else tk.DISABLED)
                 self.extensions.configure(
                     values=("All", *sorted({f.extension or "(none)" for f in payload}))
                 )
