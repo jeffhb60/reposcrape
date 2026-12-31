@@ -40,6 +40,12 @@ class SelectionManager:
             return "none"
         return "all" if count == len(paths) else "partial"
 
+    def replace(self, paths: Iterable[str]) -> None:
+        selected = set(paths)
+        if not selected or not selected <= self._files.keys():
+            raise ValueError("Recommendations are empty or no longer indexed; rescan first")
+        self._selected = selected
+
     def select_all(self) -> None:
         self._selected = set(self._files)
 

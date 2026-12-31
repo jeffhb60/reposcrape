@@ -66,13 +66,14 @@ The legacy `collect_files()`, `build_structure()` and `write_output()` APIs rema
 | `test_profiles.py` | Portable schema, safe replacement, revalidated selection and CLI/API profile workflow |
 | `test_tokenization.py` | Full serialized part counting, optional local BPE, model budget packing, cumulative failures |
 | `test_snapshots.py` | Immutable baselines, change detection, scope binding, safety, budgets, chaining and cancellation |
+| `test_recommendations.py` | Local relevance scoring, budget packing, safe scanning, profile and CLI contracts |
 | `test_entrypoints.py` | CLI dispatch, errors, version and JSON/manifest options |
 
 Run a group with `uv run --locked pytest tests/test_hardening.py -v`. The original 27 tests remain unchanged. The CI workflow executes the entire suite plus lint, formatting, packaging and CLI smoke checks on Windows and Linux with Python 3.12. Symlink creation tests skip only when the platform lacks permission to create the test symlinks. Interactive GUI behavior should also be smoke-tested on a desktop.
 
 ## Future work
 
-Future work includes relevance recommendations and intelligent context selection. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
+Future work may include dependency-aware expansion, relevance evaluation, and context caching. Preserve safety checks and explicit scope, and avoid introducing network calls into the local export pipeline.
 
 ## Desktop acceptance checklist
 
@@ -136,3 +137,53 @@ Phase 4 desktop acceptance:
    blocks, unless other eligible files changed.
 4. Try the original baseline with a different scope and verify safe refusal.
 5. Clear incremental options and confirm ordinary full/selected exports work.
+
+
+## Phase 5: Local context recommendations
+
+`recommendations.py` is independent of Tk and requires no model or third-party
+runtime dependency. It validates a bounded task query, traverses the current
+repository with the same discovery and output rules, and calls the bounded
+content reader before scoring. It rejects non-text representations and known
+export headers. No source fragments or embeddings are retained in the plan.
+
+Ranking is deterministic: score = 12 × distinct filename matches + 6 ×
+distinct directory matches + 4 × distinct matched task terms + capped content
+frequency (up to three occurrences per term) + 8 for a fully matched filename
+stem. Simple English plural normalization is heuristic. Ties favor smaller formatted
+blocks, then case-folded path and exact path. Rank-first greedy packing is not
+a globally optimal knapsack or semantic retrieval algorithm. It does not add
+zero-relevance files. Queries are limited to 2,048 characters and 64 terms.
+
+Planning measures each permitted block with the existing text/JSON serializer,
+retains only metadata, and accounts for the first-part header plus a
+conservative serialized tree cost (longest guide characters, unique path
+components, and JSON escaping). JSON packing reserves one extra comma per
+block. With identical source, scope and formatting, the resulting estimate
+bounds a single-part selected export using the byte estimator. The actual
+export rechecks safety and token budgets; the recommendation pass does not
+promise exact model counts, multipart or delta overhead, or API framing.
+
+The JSON report schema `reposcrape-recommendations-v1` exposes selected paths,
+ranked candidates, match reasons, block costs, skip-reason counts and the
+estimated total. It does not write context; the optional existing profile
+schema freezes the selected paths and cumulative estimated limit. Empty
+plans cannot be converted to profiles. GUI work runs in a cancellable worker
+with queue-based result delivery. The review dialog only replaces browser
+checkboxes after explicit acceptance; the browser's separate Apply Selection
+action commits them to the main app. No main token settings or snapshot state
+are silently changed.
+
+Phase 5 desktop acceptance:
+
+1. Open Browse and Select Files, then Recommend. Enter meaningful task terms
+   and a finite budget. Confirm ranking and reasons.
+2. Try a query with no matches and a very small budget. Confirm Use Recommended
+   Files is disabled and existing checkboxes remain intact.
+3. Run a recommendation and cancel or close it; verify the old selection is
+   unchanged. Apply a meaningful proposal, manually adjust the checkboxes,
+   then Apply Selection.
+4. Export selected files with a Total token limit and a manifest; confirm the
+   final exported paths and counts. Repeat with JSON format.
+5. Save/reload a profile, and confirm manual full/selected exports and
+   snapshot/delta exports remain available.

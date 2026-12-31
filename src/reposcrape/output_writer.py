@@ -172,6 +172,20 @@ def manifest_path(output_name: str | Path) -> Path:
     return base.with_name(f"{base.stem}_manifest.json")
 
 
+def is_export_prefix(prefix: bytes) -> bool:
+    """Identify the known headers of RepoScrape context parts and manifests."""
+    return any(
+        prefix.startswith((first + "\n" + _SECTION_RULE + "\n").encode())
+        or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
+        for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
+    ) or prefix.startswith(
+        (
+            b'{\n  "schema": "reposcrape-manifest-v1",',
+            b'{"schema":"reposcrape-context-v1",',
+        )
+    )
+
+
 def validate_output(target: Path) -> None:
     """Only replace previous RepoScrape exports, never arbitrary source files."""
     if target.is_symlink() or target.exists():
@@ -179,18 +193,7 @@ def validate_output(target: Path) -> None:
             raise ValueError(f"Unsafe output destination: {target.name}")
         with target.open("rb") as stream:
             prefix = stream.read(256)
-        valid = any(
-            prefix.startswith((first + "\n" + _SECTION_RULE + "\n").encode())
-            or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
-            for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
-        )
-        valid = valid or prefix.startswith(
-            (
-                b'{\n  "schema": "reposcrape-manifest-v1",',
-                b'{"schema":"reposcrape-context-v1",',
-            )
-        )
-        if not valid:
+        if not is_export_prefix(prefix):
             raise ValueError(f"Refusing to overwrite non-export file: {target.name}")
 
 

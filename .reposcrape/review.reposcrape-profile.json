@@ -1,0 +1,18 @@
+{
+  "schema": "reposcrape-profile-v1",
+  "include_files": [
+    "/.github/workflows/ci.yml",
+    "/CHANGELOG.md",
+    "/src/reposcrape/snapshots.py",
+    "/tests/test_snapshots.py"
+  ],
+  "include_dirs": [],
+  "parts": 1,
+  "max_file_bytes": 1048576,
+  "max_tokens": null,
+  "max_total_tokens": 8000,
+  "manifest": true,
+  "output_format": "json",
+  "oversized": "error",
+  "tokenizer": "estimate"
+}

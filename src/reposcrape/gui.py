@@ -12,6 +12,7 @@ from reposcrape import __version__
 from reposcrape.export_plan import ScrapeCancelled
 from reposcrape.output_writer import normalize_output_path
 from reposcrape.profiles import PROFILE_SUFFIX, ContextProfile, load_profile, save_profile
+from reposcrape.recommendations import DEFAULT_RECOMMEND_BUDGET
 from reposcrape.safety import DEFAULT_MAX_FILE_BYTES
 from reposcrape.scraper import scrape_repo
 from reposcrape.selection.browser import SelectionBrowser
@@ -252,6 +253,12 @@ class RepoScrapeGUI:
         except ValueError as exc:
             messagebox.showerror("Invalid Input", str(exc))
             return
+        try:
+            recommend_budget = int(self.total_token_var.get())
+            if recommend_budget < 1:
+                raise ValueError
+        except ValueError:
+            recommend_budget = DEFAULT_RECOMMEND_BUDGET
         browser = SelectionBrowser(
             self.root,
             root,
@@ -260,6 +267,8 @@ class RepoScrapeGUI:
             on_apply=self._apply_selection,
             initial_paths=self.selected_paths,
             initial_dirs=self.selected_dirs,
+            output_format=self.format_var.get(),
+            recommend_budget=recommend_budget,
         )
         browser.transient(self.root)
         browser.grab_set()

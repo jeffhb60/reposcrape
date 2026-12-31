@@ -199,3 +199,62 @@ def test_incremental_worker_forwards_snapshot_paths(monkeypatch):
     assert fake.call_args.kwargs["since"] == "first.reposcrape-snapshot.json"
     assert fake.call_args.kwargs["snapshot"] == "next.reposcrape-snapshot.json"
     assert app.events.get_nowait() == ("success", ["delta.txt"])
+
+
+def test_recommendation_handoff_is_explicit_and_atomic(tmp_path):
+    (tmp_path / "a.py").write_text("auth")
+    (tmp_path / "b.py").write_text("other")
+    manager = SelectionManager(build_index(tmp_path))
+    browser = SimpleNamespace(
+        manager=manager,
+        query=Mock(),
+        extension=Mock(),
+        render=Mock(),
+        scan_complete=True,
+        on_apply=Mock(),
+        close=Mock(),
+    )
+    SelectionBrowser.use_recommendations(browser, ("/a.py",))
+    assert manager.selected_paths == ("/a.py",)
+    assert not browser.on_apply.called
+    with pytest.raises(ValueError, match="no longer indexed"):
+        SelectionBrowser.use_recommendations(browser, ("/b.py", "/missing.py"))
+    assert manager.selected_paths == ("/a.py",)
+    with pytest.raises(ValueError):
+        SelectionBrowser.use_recommendations(browser, ())
+    SelectionBrowser.apply(browser)
+    browser.on_apply.assert_called_once_with(("/a.py",))
+
+
+def test_recommendation_dialog_worker_requires_explicit_apply(tmp_path, monkeypatch):
+    from reposcrape.recommendations import recommend_context
+    from reposcrape.selection.recommendation_dialog import RecommendationDialog
+
+    (tmp_path / "auth.py").write_text("auth")
+    plan = recommend_context(tmp_path, tmp_path / "out.txt", "auth", 500)
+    fake = Mock(return_value=plan)
+    monkeypatch.setattr("reposcrape.selection.recommendation_dialog.recommend_context", fake)
+    dialog = SimpleNamespace(
+        root_path=tmp_path,
+        output=tmp_path / "out.txt",
+        max_file_bytes=1000,
+        output_format="text",
+        paths=("/auth.py",),
+        stop=Event(),
+        events=queue.SimpleQueue(),
+        on_apply=Mock(),
+        close=Mock(),
+        running=False,
+        plan=None,
+    )
+    RecommendationDialog.worker(dialog, "auth", 500)
+    assert fake.call_args.kwargs["include_files"] == ("/auth.py",)
+    assert fake.call_args.kwargs["cancel_event"] is dialog.stop
+    assert dialog.events.get_nowait() == ("result", plan)
+    assert not dialog.on_apply.called
+    RecommendationDialog.apply(dialog)
+    assert not dialog.on_apply.called
+    dialog.plan = plan
+    RecommendationDialog.apply(dialog)
+    dialog.on_apply.assert_called_once_with(("/auth.py",))
+    dialog.close.assert_called_once()

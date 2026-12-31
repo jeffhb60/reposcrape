@@ -7,7 +7,7 @@ source = ["src/reposcrape"]
 
 [project]
 name = "reposcrape"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local repository context exports with interactive selection and token budgeting."
 readme = "README.md"
 requires-python = ">=3.12"
