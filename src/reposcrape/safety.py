@@ -44,6 +44,12 @@ SENSITIVE_NAMES = frozenset(
         ".npmrc",
         ".pypirc",
         ".git-credentials",
+        ".aws",
+        ".ssh",
+        ".gnupg",
+        ".kube",
+        ".azure",
+        ".envrc",
         "service-account.json",
     }
 )

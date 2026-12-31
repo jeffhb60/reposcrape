@@ -7,6 +7,7 @@ import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 from reposcrape.safety import is_link
 
@@ -121,9 +122,15 @@ def output_exclusion(output_name: str | Path) -> Callable[[Path], bool]:
         return path.parent.resolve() == parent and (
             os.path.normcase(path.name) == os.path.normcase(base.name)
             or pattern.fullmatch(path.name) is not None
+            or os.path.normcase(path.name) == os.path.normcase(manifest_path(base).name)
         )
 
     return excluded
+
+
+def manifest_path(output_name: str | Path) -> Path:
+    base = _normalize_output_path(output_name)
+    return base.with_name(f"{base.stem}_manifest.json")
 
 
 def validate_output(target: Path) -> None:
@@ -138,6 +145,7 @@ def validate_output(target: Path) -> None:
             or prefix.startswith((first + "\r\n" + _SECTION_RULE + "\r\n").encode())
             for first in ("REPOSITORY STRUCTURE", "FILE CONTENTS (continued)")
         )
+        valid = valid or prefix.startswith(b'{\n  "schema": "reposcrape-manifest-v1",')
         if not valid:
             raise ValueError(f"Refusing to overwrite non-export file: {target.name}")
 
@@ -153,27 +161,56 @@ def write_output(
         raise ValueError("parts must be >= 1")
 
     targets = output_paths(output_name, parts)
-    for target in targets:
-        validate_output(target)
     groups = split_files(files, parts)
-    written: list[str] = []
 
-    for part_idx, (target, group) in enumerate(zip(targets, groups, strict=True), start=1):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        header = _part1_header(structure) if part_idx == 1 else _continued_header(part_idx, parts)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False
-        ) as stream:
-            temp_path = Path(stream.name)
-            try:
-                stream.write(header)
-                for path, content in group:
-                    stream.write(format_file_block(path, content))
-                stream.close()
-                validate_output(target)
-                os.replace(temp_path, target)
-            finally:
-                temp_path.unlink(missing_ok=True)
-        written.append(str(target))
+    def writer(group: list[tuple[str, str]], number: int) -> Callable[[TextIO], None]:
+        def write(stream: TextIO) -> None:
+            stream.write(
+                _part1_header(structure) if number == 1 else _continued_header(number, parts)
+            )
+            for path, content in group:
+                stream.write(format_file_block(path, content))
 
-    return written
+        return write
+
+    stage_outputs(
+        [
+            (target, writer(group, i))
+            for i, (target, group) in enumerate(zip(targets, groups, strict=True), start=1)
+        ]
+    )
+    return [str(target) for target in targets]
+
+
+def stage_outputs(
+    outputs: list[tuple[Path, Callable[[TextIO], None]]],
+    check_cancel: Callable[[], None] = lambda: None,
+) -> None:
+    """Stage every output before publishing; cancellation leaves existing outputs intact.
+
+    Each final replacement is atomic, but a multi-file publication is not a filesystem
+    transaction. An OS error during replacement can leave a subset published.
+    """
+    staged: list[tuple[Path, Path]] = []
+    if len({target.resolve() for target, _ in outputs}) != len(outputs):
+        raise ValueError("Output destinations collide")
+    try:
+        for target, writer in outputs:
+            check_cancel()
+            validate_output(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False
+            ) as stream:
+                temp_path = Path(stream.name)
+                staged.append((temp_path, target))
+                writer(stream)
+        for _, target in staged:
+            validate_output(target)
+        check_cancel()
+        # Once publication starts, finish it rather than interrupting between parts.
+        for temp_path, target in staged:
+            os.replace(temp_path, target)
+    finally:
+        for temp_path, _ in staged:
+            temp_path.unlink(missing_ok=True)

@@ -18,6 +18,7 @@ def discover(
     *,
     excluded: Callable[[Path], bool] | None = None,
     on_skip: SkipReporter | None = None,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> Iterator[tuple[Path, bool]]:
     """Yield visible paths in directories-first order; never descend into links."""
 
@@ -26,6 +27,7 @@ def discover(
             on_skip("/" + path.relative_to(root).as_posix(), reason)
 
     def walk(directory: Path) -> Iterator[tuple[Path, bool]]:
+        checkpoint()
         try:
             children = list(directory.iterdir())
         except OSError:
@@ -33,6 +35,7 @@ def discover(
             return
         visible = []
         for entry in children:
+            checkpoint()
             try:
                 info = entry.lstat()
                 if is_link(entry) or not entry.resolve().is_relative_to(root):

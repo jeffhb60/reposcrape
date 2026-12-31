@@ -30,7 +30,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--repo", required=True, help="Repository root")
     parser.add_argument("--out", required=True, help="Output filename")
-    parser.add_argument("--parts", type=int, default=1, help="Number of parts (1–50)")
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--parts", type=int, default=1, help="Number of parts (1–50)")
+    split.add_argument("--max-tokens", type=int, help="Estimated tokens per output part")
+    parser.add_argument(
+        "--manifest", action="store_true", help="Write a metadata-only JSON manifest"
+    )
     parser.add_argument("--max-file-bytes", type=int, default=DEFAULT_MAX_FILE_BYTES)
     options = parser.parse_args(args)
     try:
@@ -40,8 +45,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             options.parts,
             progress=lambda msg: print(msg, file=sys.stderr),
             max_file_bytes=options.max_file_bytes,
+            max_tokens=options.max_tokens,
+            manifest=options.manifest,
         ):
             print(path)
+    except KeyboardInterrupt:
+        print("RepoScrape: cancelled", file=sys.stderr)
+        return 130
     except (OSError, ValueError) as exc:
         print(f"RepoScrape: {exc}", file=sys.stderr)
         return 1
