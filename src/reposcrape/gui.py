@@ -36,9 +36,7 @@ class RepoScrapeGUI:
         ttk.Entry(frame, textvariable=self.repo_var).grid(
             row=0, column=1, sticky=tk.EW, padx=6, pady=4
         )
-        ttk.Button(frame, text="Browse...", command=self._browse_repo).grid(
-            row=0, column=2, pady=4
-        )
+        ttk.Button(frame, text="Browse...", command=self._browse_repo).grid(row=0, column=2, pady=4)
 
         # Row 1: Output file
         ttk.Label(frame, text="Output File:").grid(row=1, column=0, sticky=tk.W, pady=4)
@@ -100,7 +98,9 @@ class RepoScrapeGUI:
         try:
             parts = int(self.parts_var.get())
         except (tk.TclError, ValueError):
-            messagebox.showerror("Invalid Input", "Split parts must be an integer between 1 and 50.")
+            messagebox.showerror(
+                "Invalid Input", "Split parts must be an integer between 1 and 50."
+            )
             return
 
         if not repo_root:

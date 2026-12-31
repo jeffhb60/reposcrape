@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from reposcrape.gui import RepoScrapeGUI
+from reposcrape import RepoScrapeGUI
 
 
 def main() -> None:

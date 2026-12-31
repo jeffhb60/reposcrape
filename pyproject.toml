@@ -2,6 +2,9 @@
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.coverage.run]
+source = ["src/reposcrape"]
+
 [project]
 name = "reposcrape"
 version = "0.1.0"
